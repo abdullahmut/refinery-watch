@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -5,6 +6,7 @@ import pytest
 
 from refinery_watch.config import (
     ConfigError,
+    anthropic_api_key,
     app_database_url,
     contact_email,
     eia_api_key,
@@ -18,6 +20,8 @@ from refinery_watch.config import (
     refineries_csv_path,
     refinery_locations_csv_path,
     resend_api_key,
+    spend_cap_tz,
+    spend_cap_usd,
 )
 
 PG_VARS = (
@@ -441,3 +445,44 @@ def test_flare_alert_daily_max(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("FLARE_ALERT_DAILY_MAX", bad)
         with pytest.raises(ConfigError, match="FLARE_ALERT_DAILY_MAX"):
             flare_alert_daily_max()
+
+
+def test_anthropic_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with pytest.raises(ConfigError, match="ANTHROPIC_API_KEY"):
+        anthropic_api_key()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    with pytest.raises(ConfigError, match="ANTHROPIC_API_KEY"):
+        anthropic_api_key()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-value")
+    assert anthropic_api_key() == "test-key-value"
+
+
+def test_spend_cap_usd_defaults_to_the_hard_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LLM_DAILY_CAP_USD", raising=False)
+    assert spend_cap_usd() == Decimal("1.50")
+
+
+def test_spend_cap_usd_may_lower_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    for good in ("1.00", "1.50", "0.000001"):
+        monkeypatch.setenv("LLM_DAILY_CAP_USD", good)
+        assert spend_cap_usd() == Decimal(good)
+
+
+@pytest.mark.parametrize("bad", ["1.51", "0", "-1", "abc", "NaN", "Infinity", "1e9"])
+def test_spend_cap_usd_refused(monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
+    monkeypatch.setenv("LLM_DAILY_CAP_USD", bad)
+    with pytest.raises(ConfigError, match="LLM_DAILY_CAP_USD"):
+        spend_cap_usd()
+
+
+def test_spend_cap_tz(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SPEND_CAP_TZ", raising=False)
+    assert spend_cap_tz() == "UTC"
+    for good in ("UTC", "Asia/Dubai"):
+        monkeypatch.setenv("SPEND_CAP_TZ", good)
+        assert spend_cap_tz() == good
+    for bad in ("Europe/London", "utc", "Asia/Dubai2"):
+        monkeypatch.setenv("SPEND_CAP_TZ", bad)
+        with pytest.raises(ConfigError, match="SPEND_CAP_TZ"):
+            spend_cap_tz()

@@ -3,8 +3,12 @@
 import os
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Final
 from urllib.parse import quote, urlsplit
+
+from refinery_watch.llm.pricing import HARD_CAP_USD
 
 
 class ConfigError(RuntimeError):
@@ -227,3 +231,33 @@ def flare_alert_daily_max() -> int:
     if not re.fullmatch(r"[0-9]{1,3}", raw) or not low <= int(raw) <= high:
         raise ConfigError("FLARE_ALERT_DAILY_MAX must be a whole number from 1 to 50")
     return int(raw)
+
+
+SPEND_CAP_TIMEZONES: Final = frozenset({"UTC", "Asia/Dubai"})
+
+
+def anthropic_api_key() -> str:
+    return _required("ANTHROPIC_API_KEY")
+
+
+def spend_cap_usd() -> Decimal:
+    """LLM_DAILY_CAP_USD may lower the hard cap, never raise it. Unset gives the hard cap."""
+    raw = os.environ.get("LLM_DAILY_CAP_USD", "").strip()
+    if not raw:
+        return HARD_CAP_USD
+    bad = ConfigError(f"LLM_DAILY_CAP_USD must be a decimal above 0 and at most {HARD_CAP_USD}")
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        raise bad from None
+    if not value.is_finite() or not Decimal(0) < value <= HARD_CAP_USD:
+        raise bad
+    return value
+
+
+def spend_cap_tz() -> str:
+    """SPEND_CAP_TZ: the day the cap counts over, UTC or Asia/Dubai. Unset gives UTC."""
+    value = os.environ.get("SPEND_CAP_TZ", "").strip() or "UTC"
+    if value not in SPEND_CAP_TIMEZONES:
+        raise ConfigError("SPEND_CAP_TZ must be UTC or Asia/Dubai")
+    return value

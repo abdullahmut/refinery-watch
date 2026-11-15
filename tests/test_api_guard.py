@@ -1,15 +1,37 @@
 import asyncio
 import os
+from collections.abc import Iterator
 
 import anthropic
 import httpx2
 import pytest
-from tests.conftest import CLOSED_PORT_URL, CREDENTIAL_VARS
+from tests.conftest import CLOSED_PORT_URL, SDK_PREFIX
 from tests.netguard import NetworkBlocked
 
+PLANTED = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_PROFILE",
+    "ANTHROPIC_AWS_API_KEY",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_ANY_NEW_KEY",
+)
 
-def test_no_credential_is_in_the_environment() -> None:
-    assert [name for name in CREDENTIAL_VARS if name in os.environ] == []
+
+@pytest.fixture(scope="module", autouse=True)
+def planted_credentials() -> Iterator[None]:
+    """Module scope, so these are set before the function-scoped guard runs."""
+    with pytest.MonkeyPatch.context() as patch:
+        for name in PLANTED:
+            patch.setenv(name, "planted-value")
+        assert all(os.environ.get(name) == "planted-value" for name in PLANTED)
+        yield
+
+
+def test_no_sdk_variable_survives_the_guard() -> None:
+    assert [name for name in PLANTED if name in os.environ] == []
+    left = [n for n in os.environ if n.upper().startswith(SDK_PREFIX)]
+    assert left == ["ANTHROPIC_BASE_URL"]
 
 
 def test_base_url_is_a_closed_loopback_port() -> None:

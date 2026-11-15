@@ -1,0 +1,322 @@
+import json
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from refinery_watch.db.events import NewEventRow, Review, Written
+from refinery_watch.extract.golden import (
+    FieldScore,
+    GoldArticle,
+    GoldenSet,
+    GoldEvent,
+    PredictedEvent,
+    RunFacts,
+    SetScore,
+    load_golden,
+    pair_fields,
+    render_json,
+    render_markdown,
+    score,
+)
+from refinery_watch.extract.resolve import Corroborated, KeptRefused, Resolution
+from refinery_watch.extract.schema import ExtractedEvent
+
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "extract" / "golden_invented.json"
+UNIT_IDS = {"CDU": 11, "VDU": 12, "FCC": 13}
+WRITTEN = Written(1, 1, None)
+LONG = "x" * 300
+
+
+def pred(
+    unit: str | None = "CDU",
+    event_type: str = "unplanned",
+    kbd: float | None = None,
+    stated: bool = True,
+    start: date | None = None,
+    restart: date | None = None,
+    *,
+    refinery: str = "R9001",
+    resolution: Resolution | None = WRITTEN,
+    rejected: bool = False,
+    confidence: str = "medium",
+    basis: str | None = None,
+    row_kbd: Decimal | None = None,
+) -> PredictedEvent:
+    event = ExtractedEvent(
+        refinery_id=refinery,
+        unit_code=unit,  # type: ignore[arg-type]
+        unit_label=None,
+        event_type=event_type,  # type: ignore[arg-type]
+        capacity_affected_kbd=kbd,
+        capacity_stated_in_text=stated,
+        start_date=start,
+        expected_restart_date=restart,
+        cause=LONG[:200],
+        evidence=LONG,
+        source_kind="company_statement",
+    )
+    if rejected:
+        return PredictedEvent(event, None, None)
+    stated_kbd = Decimal(str(kbd)) if stated and kbd is not None else None
+    row = NewEventRow(
+        event_type=event_type,  # type: ignore[arg-type]
+        refinery_id=refinery,
+        refinery_unit_id=UNIT_IDS.get(unit or ""),
+        whole_plant=unit == "UTIL",
+        start_date=start or date(2026, 9, 25),
+        confidence=confidence,  # type: ignore[arg-type]
+        capacity_basis=(basis or ("stated" if stated_kbd is not None else "not_stated")),  # type: ignore[arg-type]
+        match_score=100,
+        capacity_affected_kbd=row_kbd if row_kbd is not None else stated_kbd,
+        start_unknown=start is None,
+        expected_restart_date=restart,
+    )
+    return PredictedEvent(event, row, resolution)
+
+
+def gold(
+    unit: str = "CDU",
+    event_type: str = "unplanned",
+    kbd: str | None = None,
+    start: date | None = None,
+    restart: date | None = None,
+    rule: int = 1,
+    refinery: str = "R9001",
+) -> GoldEvent:
+    return GoldEvent(
+        refinery, unit, event_type, Decimal(kbd) if kbd else None, rule, start, restart, "medium"
+    )
+
+
+def golden() -> GoldenSet:
+    return load_golden(FIXTURE)
+
+
+def hand_predictions() -> dict[str, list[PredictedEvent]]:
+    return {
+        "g901": [
+            pred("CDU", kbd=210, start=date(2026, 9, 2), confidence="high"),
+            pred(
+                "CDU",
+                kbd=5.5,
+                start=date(2026, 9, 21),
+                restart=date(2026, 10, 1),
+                resolution=KeptRefused(1, Review("supersedes_not_current", "moved")),
+            ),
+            pred("VDU", "planned", stated=False, rejected=True),
+        ],
+        "g903": [
+            pred(
+                "UTIL",
+                stated=False,
+                start=date(2026, 9, 26),
+                refinery="R9003",
+                resolution=Corroborated(5, 6),
+                confidence="low",
+                basis="plant_nameplate",
+                row_kbd=Decimal(300),
+            )
+        ],
+    }
+
+
+def by_field(scores: tuple[FieldScore, ...]) -> dict[str, FieldScore]:
+    return {s.field: s for s in scores}
+
+
+def counts(s: FieldScore) -> tuple[int, int, int, int, int, int, int]:
+    return (s.predicted, s.expected, s.correct, s.exact, s.pairs, s.pair_agree, s.null_null)
+
+
+def test_the_invented_golden_file_loads() -> None:
+    g = golden()
+    assert [a.id for a in g.articles] == ["g901", "g902", "g903"]
+    assert g.expected_rows == 5
+
+
+def test_event_and_set_scores_by_hand() -> None:
+    report = score(golden(), hand_predictions())
+    assert report.events_extracted == SetScore(4, 4, 5)
+    assert report.events_written == SetScore(3, 3, 5)
+    assert (report.events_written.precision, report.events_written.recall) == (1.0, 0.6)
+    assert report.refinery == SetScore(2, 2, 2)
+    assert report.unit == SetScore(2, 2, 4)
+    assert report.confidence_agreement == (2, 3)
+    assert report.negatives_held == (1, 1)
+
+
+def test_stage_two_fields_by_hand() -> None:
+    fields = by_field(score(golden(), hand_predictions()).fields_written)
+    assert list(fields) == [
+        "unit_code",
+        "event_type",
+        "capacity_affected_kbd",
+        "capacity_basis",
+        "start_date",
+        "expected_restart_date",
+    ]
+    assert counts(fields["unit_code"]) == (3, 5, 3, 3, 3, 3, 0)
+    assert counts(fields["event_type"]) == (3, 5, 3, 3, 3, 3, 0)
+    assert counts(fields["capacity_affected_kbd"]) == (3, 3, 3, 1, 3, 3, 0)
+    assert counts(fields["capacity_basis"]) == (3, 5, 3, 3, 3, 3, 0)
+    assert counts(fields["start_date"]) == (3, 4, 3, 1, 3, 3, 0)
+    assert counts(fields["expected_restart_date"]) == (1, 1, 1, 1, 3, 3, 2)
+    assert fields["start_date"].recall == 0.75
+
+
+def test_stage_one_fields_by_hand() -> None:
+    fields = by_field(score(golden(), hand_predictions()).fields_extracted)
+    assert "capacity_basis" not in fields
+    assert len(fields) == 5
+    assert counts(fields["capacity_affected_kbd"]) == (2, 3, 2, 0, 4, 3, 1)
+    assert counts(fields["start_date"]) == (3, 4, 3, 1, 4, 4, 1)
+
+
+def test_planned_against_unplanned_pairs_as_an_event_type_miss() -> None:
+    g = [GoldEvent("R9001", "CDU", "planned", Decimal(200), 1, date(2026, 9, 1), None, "high")]
+    p = [pred("CDU", "unplanned", kbd=200, start=date(2026, 9, 1))]
+    assert pair_fields(g, p) == [(0, 0)]
+    report = score(_set(g), {"a": p})
+    assert report.events_extracted == SetScore(0, 1, 1)
+    fields = by_field(report.fields_extracted)
+    assert fields["event_type"].correct == 0
+    assert fields["unit_code"].correct == 1
+    assert fields["capacity_affected_kbd"].correct == 1
+    assert fields["start_date"].correct == 1
+    assert [m.field for m in report.field_misses if m.stage == "extracted"] == ["event_type"]
+
+
+def test_an_outage_and_a_restart_never_pair() -> None:
+    assert pair_fields([gold()], [pred("CDU", "restart", stated=False)]) == []
+
+
+def test_the_closer_start_date_wins_between_two_gold_rows() -> None:
+    g = [gold(start=date(2026, 9, 1)), gold(start=date(2026, 9, 20))]
+    assert pair_fields(g, [pred(start=date(2026, 9, 19))]) == [(1, 0)]
+
+
+def test_same_unit_beats_a_closer_date() -> None:
+    g = [gold("VDU", start=date(2026, 9, 10)), gold("CDU", start=date(2026, 9, 1))]
+    assert pair_fields(g, [pred("CDU", start=date(2026, 9, 10))]) == [(1, 0)]
+
+
+def test_ties_fall_to_the_lower_gold_index() -> None:
+    g = [gold(start=date(2026, 9, 1)), gold(start=date(2026, 9, 1))]
+    assert pair_fields(g, [pred(start=date(2026, 9, 1))]) == [(0, 0)]
+
+
+def _set(events: list[GoldEvent]) -> GoldenSet:
+    return GoldenSet((GoldArticle("a", "hp_news", date(2026, 9, 25), "", tuple(events)),))
+
+
+def _one_field(g: GoldEvent, p: PredictedEvent, name: str) -> FieldScore:
+    return by_field(score(_set([g]), {"a": [p]}).fields_extracted)[name]
+
+
+@pytest.mark.parametrize(
+    ("gold_kbd", "pred_kbd", "correct", "exact"),
+    [
+        ("200", 210.0, 1, 0),
+        ("200", 210.1, 0, 0),
+        ("5", 5.5, 1, 0),
+        ("5", 5.6, 0, 0),
+        ("200", 200.0, 1, 1),
+    ],
+)
+def test_capacity_tolerance(gold_kbd: str, pred_kbd: float, correct: int, exact: int) -> None:
+    s = _one_field(gold(kbd=gold_kbd), pred(kbd=pred_kbd), "capacity_affected_kbd")
+    assert (s.correct, s.exact) == (correct, exact)
+
+
+@pytest.mark.parametrize(("pred_day", "correct", "exact"), [(2, 1, 0), (3, 0, 0), (1, 1, 1)])
+def test_date_tolerance(pred_day: int, correct: int, exact: int) -> None:
+    s = _one_field(gold(start=date(2026, 9, 1)), pred(start=date(2026, 9, pred_day)), "start_date")
+    assert (s.correct, s.exact) == (correct, exact)
+
+
+def test_start_unknown_against_a_gold_null_is_a_null_null_pair() -> None:
+    report = score(_set([gold(start=None)]), {"a": [pred(start=None)]})
+    s = by_field(report.fields_written)["start_date"]
+    assert (s.predicted, s.correct, s.pair_agree, s.null_null) == (0, 0, 1, 1)
+
+
+def test_capacity_basis_from_rule_three() -> None:
+    with_figure = gold("UTIL", kbd="300", rule=3)
+    without = gold("UTIL", rule=3)
+    p = pred("UTIL", stated=False, basis="plant_nameplate", row_kbd=Decimal(300))
+    assert (
+        by_field(score(_set([with_figure]), {"a": [p]}).fields_written)["capacity_basis"].correct
+        == 1
+    )
+    q = pred("UTIL", stated=False)
+    assert (
+        by_field(score(_set([without]), {"a": [q]}).fields_written)["capacity_basis"].correct == 1
+    )
+
+
+def test_an_unpaired_prediction_counts_against_precision_only() -> None:
+    report = score(_set([]), {"a": [pred(kbd=100)]})
+    s = by_field(report.fields_extracted)["capacity_affected_kbd"]
+    assert (s.predicted, s.expected, s.correct) == (1, 0, 0)
+    assert s.recall is None
+
+
+def test_an_unpaired_gold_row_counts_against_recall_of_every_set_field() -> None:
+    report = score(_set([gold(kbd="100", start=date(2026, 9, 1))]), {})
+    fields = by_field(report.fields_extracted)
+    for name in ("unit_code", "event_type", "capacity_affected_kbd", "start_date"):
+        assert fields[name].expected == 1
+    assert fields["expected_restart_date"].expected == 0
+    assert fields["unit_code"].precision is None
+    assert "| unit_code | exact | 0 | 1 | 0 | 0 | n/a | 0.000 |" in render_markdown(report)
+
+
+def test_stage_one_drops_a_figure_not_stated_in_text() -> None:
+    s = _one_field(gold(kbd="100"), pred(kbd=100, stated=False), "capacity_affected_kbd")
+    assert (s.predicted, s.correct) == (0, 0)
+
+
+def test_stage_two_leaves_out_rejected_rows_and_scores_corroborations() -> None:
+    rejected = pred(kbd=100, start=date(2026, 9, 1), rejected=True)
+    corroborated = pred(kbd=100, start=date(2026, 9, 1), resolution=Corroborated(1, 1))
+    g = [gold(kbd="100", start=date(2026, 9, 1))]
+    assert score(_set(g), {"a": [rejected]}).events_written == SetScore(0, 0, 1)
+    report = score(_set(g), {"a": [corroborated]})
+    assert report.events_written == SetScore(1, 1, 1)
+    assert by_field(report.fields_written)["capacity_affected_kbd"].correct == 1
+
+
+def test_reports_list_fields_in_order_and_hold_no_text(tmp_path: Path) -> None:
+    facts = RunFacts(run_at=datetime(2026, 11, 15, tzinfo=UTC), cost_usd=Decimal("0.004"))
+    report = score(golden(), hand_predictions(), facts=facts)
+    markdown = render_markdown(report)
+    data = json.loads(render_json(report))
+    assert [f["field"] for f in data["fields_written"]] == [
+        "unit_code",
+        "event_type",
+        "capacity_affected_kbd",
+        "capacity_basis",
+        "start_date",
+        "expected_restart_date",
+    ]
+    assert [f["field"] for f in data["fields_extracted"]] == [
+        "unit_code",
+        "event_type",
+        "capacity_affected_kbd",
+        "start_date",
+        "expected_restart_date",
+    ]
+    stage_two = markdown.split("## Fields, stage 2 (written)")[1].split("## Fields, stage 1")[0]
+    order = [stage_two.index(f"| {f['field']} |") for f in data["fields_written"]]
+    assert order == sorted(order)
+    for miss in report.field_misses:
+        for value in (miss.gold, miss.predicted):
+            assert value is None or len(value) <= 32
+    for text in (markdown, render_json(report)):
+        assert "x" * 33 not in text
+        assert "Invented headline" not in text
+    assert data["max_usd"] == "2.00"
+    assert data["events_written"]["recall"] == 0.6
+    assert "cap_usd: 2.00" in markdown

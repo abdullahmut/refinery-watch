@@ -1,0 +1,39 @@
+{
+  "_about": "Invented golden set for scorer tests. Plants, units and dates are made up; no publisher text.",
+  "articles": [
+    {
+      "id": "g901",
+      "url": "https://example.test/g901",
+      "source_id": "hp_news",
+      "published": "2026-09-25",
+      "headline": "Invented headline one",
+      "expected_events": [
+        {"refinery_id": "R9001", "unit_code": "CDU", "event_type": "unplanned", "capacity_affected_kbd": 200, "capacity_rule": 1, "start_date": "2026-09-01", "expected_restart_date": null, "confidence": "high"},
+        {"refinery_id": "R9001", "unit_code": "CDU", "event_type": "unplanned", "capacity_affected_kbd": 5, "capacity_rule": 1, "start_date": "2026-09-20", "expected_restart_date": "2026-10-01", "confidence": "medium"},
+        {"refinery_id": "R9001", "unit_code": "VDU", "event_type": "planned", "capacity_affected_kbd": null, "capacity_rule": 4, "start_date": null, "expected_restart_date": null, "confidence": "low"}
+      ],
+      "expected_non_events": []
+    },
+    {
+      "id": "g902",
+      "url": "https://example.test/g902",
+      "source_id": "hp_news",
+      "published": "2026-09-26",
+      "headline": "Invented headline two",
+      "expected_events": [],
+      "expected_non_events": [{"what": "flaring", "why": "no throughput effect"}]
+    },
+    {
+      "id": "g903",
+      "url": "https://example.test/g903",
+      "source_id": "gdelt_doc",
+      "published": "2026-09-27",
+      "headline": "Invented headline three",
+      "expected_events": [
+        {"refinery_id": "R9003", "unit_code": "UTIL", "event_type": "unplanned", "capacity_affected_kbd": 300, "capacity_rule": 3, "start_date": "2026-09-26", "expected_restart_date": null, "confidence": "medium"},
+        {"refinery_id": "R9003", "unit_code": "CDU", "event_type": "restart", "capacity_affected_kbd": null, "capacity_rule": 3, "start_date": "2026-09-27", "expected_restart_date": null, "confidence": "low"}
+      ],
+      "expected_non_events": []
+    }
+  ]
+}

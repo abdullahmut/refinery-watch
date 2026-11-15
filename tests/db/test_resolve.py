@@ -2,7 +2,8 @@
 
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -15,7 +16,7 @@ from refinery_watch.extract import resolve
 from refinery_watch.extract.matching import RefineryHit
 from refinery_watch.extract.prompt import document_text
 from refinery_watch.extract.reference import SourceRef, load_refineries
-from refinery_watch.extract.resolve import Corroborated, write_candidate
+from refinery_watch.extract.resolve import Corroborated, KeptRefused, Revised, write_candidate
 from refinery_watch.extract.schema import ExtractedEvent
 from refinery_watch.extract.validate import Candidate, validate_event
 
@@ -269,3 +270,154 @@ def test_no_write_lock_is_left_after_write_candidate(
             assert row == {"got": True}
     finally:
         other.close()
+
+
+def snapshot(world: World, event_id: int) -> dict[str, Any]:
+    row = world.conn.execute("SELECT * FROM outage_event WHERE id = %s", (event_id,)).fetchone()
+    world.conn.commit()
+    assert row is not None
+    return dict(row)
+
+
+def primary_document(world: World, event_id: int) -> int:
+    row = world.conn.execute(
+        "SELECT raw_document_id FROM event_source WHERE outage_event_id = %s AND role = 'primary'",
+        (event_id,),
+    ).fetchone()
+    world.conn.commit()
+    assert row is not None
+    return int(row["raw_document_id"])
+
+
+def test_a_higher_confidence_report_is_kept_as_a_revision(world: World) -> None:
+    first = written(world, world.candidate(source_kind="other_media", **UNSTATED))
+    before = snapshot(world, first.id)
+    assert before["confidence"] == "medium"
+    doc = world.document()
+    out = write_candidate(
+        world.conn, world.candidate(doc, event_type="planned", capacity_affected_kbd=150.0)
+    )
+    assert isinstance(out, Revised)
+    assert out.kind == "kept"
+    assert out.superseded == first.id
+    new = snapshot(world, out.written.id)
+    assert new["supersedes"] == first.id
+    assert new["event_type"] == "planned"
+    assert new["confidence"] == "high"
+    assert new["capacity_affected_kbd"] == Decimal("150.0")
+    assert primary_document(world, out.written.id) == doc[0]
+    linked = world.conn.execute(
+        "SELECT role FROM event_source WHERE outage_event_id = %s AND raw_document_id = %s",
+        (first.id, doc[0]),
+    ).fetchone()
+    world.conn.commit()
+    assert linked == {"role": "corroboration"}
+    assert snapshot(world, first.id) == before
+
+
+def test_kept_revision_keeps_facts_the_report_does_not_state(world: World) -> None:
+    first = written(
+        world,
+        world.candidate(
+            source_kind="other_media",
+            expected_restart_date=world.today + timedelta(days=9),
+            **UNSTATED,
+        ),
+    )
+    out = write_candidate(world.conn, world.candidate(capacity_affected_kbd=90.0))
+    assert isinstance(out, Revised), out
+    assert out.kind == "kept"
+    new = snapshot(world, out.written.id)
+    old = snapshot(world, first.id)
+    assert new["expected_restart_date"] == old["expected_restart_date"]
+    assert new["capacity_affected_kbd"] == Decimal("90.0")
+
+
+def test_a_new_expected_restart_date_is_a_facts_revision(world: World) -> None:
+    first = written(world, world.candidate(source_kind="other_media", **UNSTATED))
+    out = write_candidate(
+        world.conn,
+        world.candidate(
+            source_kind="other_media",
+            expected_restart_date=world.today + timedelta(days=5),
+            **UNSTATED,
+        ),
+    )
+    assert isinstance(out, Revised), out
+    assert out.kind == "facts"
+    new = snapshot(world, out.written.id)
+    assert new["expected_restart_date"] == world.today + timedelta(days=5)
+    assert new["confidence"] == "medium"
+    known = new["known_at"]
+
+    def open_dates(at: datetime) -> list[date | None]:
+        rows = world.conn.execute(
+            "SELECT expected_restart_date FROM outage_as_of(%s) WHERE chain_id = %s",
+            (at, first.chain_id),
+        ).fetchall()
+        world.conn.commit()
+        return [r["expected_restart_date"] for r in rows]
+
+    assert open_dates(known - timedelta(microseconds=1)) == [None]
+    assert open_dates(known) == [world.today + timedelta(days=5)]
+
+
+def test_a_restart_report_with_another_date_is_a_facts_revision(world: World) -> None:
+    written(world, world.candidate(start_date=world.today - timedelta(days=3)))
+    restart = written(world, world.candidate(start_date=world.today - timedelta(days=1), **RESTART))
+    out = write_candidate(world.conn, world.candidate(start_date=world.today, **RESTART))
+    assert isinstance(out, Revised), out
+    assert out.kind == "facts"
+    assert out.superseded == restart.id
+    new = snapshot(world, out.written.id)
+    assert (new["event_type"], new["start_date"]) == ("restart", world.today)
+
+
+def test_a_weaker_report_lifts_confidence_through_corroboration(world: World) -> None:
+    first = written(world, world.candidate(source_kind="other_media"))
+    before = snapshot(world, first.id)
+    assert before["confidence"] == "medium"
+    out = write_candidate(
+        world.conn, world.candidate(source_kind="other_media", unit_code=None, **UNSTATED)
+    )
+    assert isinstance(out, Revised), out
+    assert out.kind == "confidence_lift"
+    new = snapshot(world, out.written.id)
+    assert new["confidence"] == "high"
+    for column in ("refinery_unit_id", "capacity_affected_kbd", "capacity_basis", "start_date"):
+        assert new[column] == before[column]
+
+
+def test_a_chain_moved_after_the_cutoff_refuses_the_kept_revision(
+    world: World, seeded_schema: str, app_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = written(world, world.candidate(source_kind="other_media", **UNSTATED))
+    other = open_in_schema(app_url, seeded_schema)
+    real_cutoff = resolve.cutoff
+    other_doc = world.document()
+
+    def cutoff_then_move(conn: Conn) -> datetime:
+        c = real_cutoff(conn)
+        cur = resolve.current_row(other, first.chain_id, real_cutoff(other))
+        moved = events.write_event(
+            other,
+            replace(
+                resolve.revision_of(cur), expected_restart_date=world.today + timedelta(days=4)
+            ),
+            SourceLink(other_doc[0], "other_media", EVIDENCE, other_doc[1]),
+        )
+        other.commit()
+        assert isinstance(moved, Written)
+        return c
+
+    monkeypatch.setattr(resolve, "cutoff", cutoff_then_move)
+    try:
+        sources = world.count("event_source")
+        out = write_candidate(world.conn, world.candidate(capacity_affected_kbd=150.0))
+    finally:
+        other.close()
+    assert isinstance(out, KeptRefused)
+    assert out.chain_id == first.chain_id
+    assert out.review.reason == "supersedes_not_current"
+    assert world.reviews() == ["supersedes_not_current"]
+    assert world.count("event_source") == sources + 2

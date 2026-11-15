@@ -10,7 +10,7 @@ from typing import Any, cast
 import pytest
 
 from refinery_watch.db.connect import Conn
-from refinery_watch.db.events import Duplicate, NewEventRow, Review, SourceLink, Written
+from refinery_watch.db.events import Duplicate, NewEventRow, OutageRow, Review, SourceLink, Written
 from refinery_watch.extract import resolve
 from refinery_watch.extract.resolve import Corroborated, order_for_write, write_candidate
 from refinery_watch.extract.schema import ExtractedEvent
@@ -68,6 +68,28 @@ def cand(event_type: str = "unplanned", start: date = date(2026, 9, 3)) -> Candi
     return Candidate(row, SourceLink(5, "company_statement", "quoted", 9), event(event_type))
 
 
+CUR: dict[str, Any] = {
+    "id": 1,
+    "chain_id": 1,
+    "supersedes": None,
+    "ends_event_id": None,
+    "event_type": "unplanned",
+    "refinery_id": "R9001",
+    "refinery_unit_id": 11,
+    "whole_plant": False,
+    "unit_label": None,
+    "capacity_affected_kbd": Decimal(200),
+    "capacity_basis": "unit_reference",
+    "start_date": date(2026, 9, 3),
+    "start_unknown": False,
+    "old_start": False,
+    "expected_restart_date": None,
+    "cause": None,
+    "confidence": "medium",
+    "match_score": 100,
+    "known_at": None,
+}
+
 RESULTS: list[Written | Review | Duplicate] = [
     Written(1, 1, None),
     Review("unit_has_open_outage", "open"),
@@ -82,13 +104,21 @@ def test_every_write_event_is_followed_by_commit(
     monkeypatch: pytest.MonkeyPatch, result: Written | Review | Duplicate, event_type: str
 ) -> None:
     log: list[str] = []
+    answers: list[object] = [result, Written(2, 1, None)]
 
     def fake_write_event(conn: Conn, row: NewEventRow, source: SourceLink) -> object:
         log.append("write_event")
-        return result
+        return answers.pop(0)
+
+    def fake_revision(conn: Conn, c: Candidate, chain_id: int) -> object:
+        log.append("revision_reads")
+        return (c.row, OutageRow(**CUR), "kept")
 
     monkeypatch.setattr(resolve, "write_event", fake_write_event)
+    monkeypatch.setattr(resolve, "_revision", fake_revision)
     write_candidate(cast(Conn, RecordingConn(log)), cand(event_type))
+    if isinstance(result, Duplicate) and result.corroboration_added:
+        assert log == ["write_event", "commit", "revision_reads", "write_event", "commit"]
     for i, step in enumerate(log):
         if step == "write_event":
             assert log[i + 1] == "commit", log

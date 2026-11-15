@@ -1,0 +1,10 @@
+{
+  "output": {
+    "events": [
+      {"refinery_id": "R9001", "unit_code": "CDU", "unit_label": "crude unit", "event_type": "unplanned", "capacity_affected_kbd": null, "capacity_stated_in_text": false, "start_date": "2026-09-03", "expected_restart_date": null, "cause": "fire", "evidence": "The crude unit at the Testville refinery was shut on Thursday after a fire, people familiar with the plant said.", "source_kind": "anonymous_sources"}
+    ],
+    "non_events": [{"what": "gasoline prices rose", "why": "rule 6: no throughput effect"}],
+    "unmatched": [],
+    "needs_review": []
+  }
+}

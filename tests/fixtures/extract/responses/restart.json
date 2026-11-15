@@ -1,0 +1,10 @@
+{
+  "output": {
+    "events": [
+      {"refinery_id": "R9001", "unit_code": "CDU", "unit_label": "crude unit", "event_type": "restart", "capacity_affected_kbd": null, "capacity_stated_in_text": false, "start_date": "2026-09-05", "expected_restart_date": null, "cause": null, "evidence": "Test Oil Co restarted the crude unit at its Testville refinery on Saturday, the company said.", "source_kind": "company_statement"}
+    ],
+    "non_events": [],
+    "unmatched": [],
+    "needs_review": []
+  }
+}

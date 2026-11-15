@@ -1,0 +1,10 @@
+{
+  "output": {
+    "events": [
+      {"refinery_id": "R9003", "unit_code": "HCU", "unit_label": "hydrocracker", "event_type": "planned", "capacity_affected_kbd": null, "capacity_stated_in_text": false, "start_date": "2026-09-01", "expected_restart_date": null, "cause": "turnaround", "evidence": "Samplebay began a planned turnaround on its hydrocracker on Tuesday.", "source_kind": "other_media"}
+    ],
+    "non_events": [],
+    "unmatched": [],
+    "needs_review": []
+  }
+}

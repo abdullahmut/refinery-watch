@@ -83,7 +83,7 @@ def make_fetcher(
 
 
 class FakeStore:
-    """A dict-backed RawStore. `fail` makes put raise, `on_put` runs before the write."""
+    """A dict-backed RawStore and RawReader. `fail` makes put raise, `on_put` runs first."""
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
@@ -100,6 +100,11 @@ class FakeStore:
             self.on_put(key)
         self.objects[key] = data
         self.types[key] = content_type
+
+    def get(self, key: str) -> bytes:
+        if key not in self.objects:
+            raise ObjectStoreError(key, "NoSuchKey")
+        return self.objects[key]
 
 
 HANDMADE = Path(__file__).resolve().parents[1] / "fixtures" / "sources" / "handmade"

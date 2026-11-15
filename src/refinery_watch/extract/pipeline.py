@@ -89,8 +89,9 @@ def pending_documents(conn: Conn, prompt_version: str, limit: int) -> list[int]:
     """Documents to send for this prompt version, oldest fetched first. Does not commit.
 
     A document is pending when it passed the pre-filter, is HTML, has no ok or invalid_output
-    extraction and fewer than MAX_API_ATTEMPTS api_error rows for this version, and has no
-    thin_page review item.
+    extraction and fewer than MAX_API_ATTEMPTS api_error rows for this version, has no
+    thin_page review item, and is not held by an open no_candidates or load-stage
+    pipeline_error item. Resolving that item releases the document.
     """
     rows = conn.execute(
         "SELECT d.id FROM raw_document d"
@@ -102,6 +103,9 @@ def pending_documents(conn: Conn, prompt_version: str, limit: int) -> list[int]:
         "   AND e.prompt_version = %(v)s AND e.status = 'api_error') < %(attempts)s"
         " AND NOT EXISTS (SELECT 1 FROM review_item r WHERE r.raw_document_id = d.id"
         "   AND r.reason = 'thin_page')"
+        " AND NOT EXISTS (SELECT 1 FROM review_item r WHERE r.raw_document_id = d.id"
+        "   AND r.resolved_at IS NULL AND (r.reason = 'no_candidates'"
+        "   OR (r.reason = 'pipeline_error' AND r.candidate->>'stage' = 'load')))"
         " ORDER BY d.fetched_at, d.id LIMIT %(limit)s",
         {"v": prompt_version, "attempts": MAX_API_ATTEMPTS, "limit": limit},
     ).fetchall()

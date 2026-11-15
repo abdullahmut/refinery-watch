@@ -464,6 +464,76 @@ def test_a_missing_object_is_a_pipeline_error_with_no_call(conn: Conn) -> None:
     assert "NoSuchKey" in detail
 
 
+def open_review(conn: Conn, doc: int, reason: str, candidate: str) -> int:
+    row = conn.execute(
+        "INSERT INTO review_item (raw_document_id, candidate, reason, detail)"
+        " VALUES (%s, %s, %s, 'x') RETURNING id",
+        (doc, candidate, reason),
+    ).fetchone()
+    conn.commit()
+    assert row is not None
+    return int(row["id"])
+
+
+def resolve_as_owner(pg_server: str, schema: str, review_id: int) -> None:
+    owner = open_in_schema(pg_server, schema)
+    try:
+        owner.execute(
+            "UPDATE review_item SET resolved_at = clock_timestamp(), resolution = 'dismissed'"
+            " WHERE id = %s",
+            (review_id,),
+        )
+        owner.commit()
+    finally:
+        owner.close()
+
+
+def test_open_load_reviews_hold_a_document(conn: Conn) -> None:
+    load = raw(conn, 21)
+    open_review(conn, load, "pipeline_error", '{"stage": "load"}')
+    none_found = raw(conn, 22)
+    open_review(conn, none_found, "no_candidates", "{}")
+    assert pending_documents(conn, PROMPT_VERSION, 50) == []
+
+
+def test_a_resolved_load_review_releases_the_document(
+    conn: Conn, pg_server: str, seeded_schema: str
+) -> None:
+    doc = raw(conn, 23)
+    review = open_review(conn, doc, "pipeline_error", '{"stage": "load"}')
+    assert pending_documents(conn, PROMPT_VERSION, 50) == []
+    conn.commit()
+    resolve_as_owner(pg_server, seeded_schema, review)
+    assert pending_documents(conn, PROMPT_VERSION, 50) == [doc]
+
+
+def test_an_open_write_stage_error_does_not_hold_a_document(conn: Conn) -> None:
+    doc = raw(conn, 24)
+    open_review(conn, doc, "pipeline_error", '{"unwritten": []}')
+    assert pending_documents(conn, PROMPT_VERSION, 50) == [doc]
+
+
+def test_two_runs_over_a_missing_object_read_once_and_review_once(conn: Conn) -> None:
+    store = FakeStore()
+    doc = store_article(conn, store, "testville_fire.html")
+    store.objects.clear()
+    reads: list[str] = []
+
+    class CountingStore:
+        def get(self, key: str) -> bytes:
+            reads.append(key)
+            return store.get(key)
+
+    for _ in range(2):
+        run(conn, CappedClient(FakeMessagesAPI(), cap_usd=CAP, cap_tz="UTC"), CountingStore())
+    assert len(reads) == 1
+    found = conn.execute(
+        "SELECT reason FROM review_item WHERE raw_document_id = %s", (doc,)
+    ).fetchall()
+    conn.commit()
+    assert [r["reason"] for r in found] == ["pipeline_error"]
+
+
 def _rate_limited() -> anthropic.RateLimitError:
     request = httpx2.Request("POST", "http://127.0.0.1:9/v1/messages")
     return anthropic.RateLimitError(

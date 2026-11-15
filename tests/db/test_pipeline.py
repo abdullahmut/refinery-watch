@@ -5,8 +5,10 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
+import anthropic
+import httpx2
 import pytest
 from tests.db.helpers import open_in_schema
 from tests.llm.fake_api import FakeMessagesAPI, response
@@ -17,17 +19,20 @@ from refinery_watch.db.events import WRITE_LOCK_KEY
 from refinery_watch.extract import pipeline, resolve
 from refinery_watch.extract.matching import RefineryMatcher
 from refinery_watch.extract.pipeline import (
+    NOTHING,
     DocumentResult,
     HashMismatch,
     extract_document,
     load_document_text,
     pending_documents,
+    run,
 )
 from refinery_watch.extract.prefilter import build_term_matcher
 from refinery_watch.extract.prompt import PROMPT_VERSION
 from refinery_watch.extract.reference import load_refineries
 from refinery_watch.extract.validate import Candidate
 from refinery_watch.llm.client import CappedClient
+from refinery_watch.llm.pricing import EXTRACT_MODEL, ModelPrice, RateCard
 from refinery_watch.objects import RawReader
 from refinery_watch.sources.store import NewDocument, Stored, start_run, store_document
 from refinery_watch.sources.text import content_sha256, decode_html, page_text
@@ -457,3 +462,153 @@ def test_a_missing_object_is_a_pipeline_error_with_no_call(conn: Conn) -> None:
     assert reason == "pipeline_error"
     assert detail is not None
     assert "NoSuchKey" in detail
+
+
+def _rate_limited() -> anthropic.RateLimitError:
+    request = httpx2.Request("POST", "http://127.0.0.1:9/v1/messages")
+    return anthropic.RateLimitError(
+        "rate limited", response=httpx2.Response(429, request=request), body=None
+    )
+
+
+# Output priced at 1000 USD per million tokens and input free, so each estimate is exactly
+# 4.096 USD and each recorded call 0.3 USD: two calls fit under the cap and the third does not.
+DEAR = {
+    EXTRACT_MODEL: ModelPrice(
+        RateCard(Decimal(0), Decimal(1000)), None, 100_000, Decimal(0), Decimal(0)
+    )
+}
+DEAR_CAP = Decimal("4.596")
+
+
+def three_documents(conn: Conn, store: FakeStore) -> list[int]:
+    return [
+        store_article(conn, store, name, fetched_at=FETCHED + timedelta(minutes=i))
+        for i, name in enumerate(ARTICLES)
+    ]
+
+
+def last_run(conn: Conn) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT status, error, rows_in, rows_out FROM job_run WHERE job = 'extract'"
+        " ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    conn.commit()
+    assert row is not None
+    return dict(row)
+
+
+def test_a_full_run_writes_and_records_every_call(conn: Conn) -> None:
+    store = FakeStore()
+    docs = three_documents(conn, store)
+    api = FakeMessagesAPI(answer("fire_three_units.json"), _rate_limited(), answer("restart.json"))
+    client = CappedClient(api, cap_usd=CAP, cap_tz="UTC")
+    summary = run(conn, client, store)
+    assert summary.documents == 3
+    assert summary.calls == 3
+    assert summary.written == 4
+    assert summary.stopped_by_cap is False
+    assert summary.spent_usd > 0
+    rows = conn.execute(
+        "SELECT raw_document_id, model, prompt_version, tokens_in, tokens_out, cost_usd, status"
+        " FROM extraction ORDER BY id"
+    ).fetchall()
+    conn.commit()
+    assert [r["status"] for r in rows] == ["ok", "api_error", "ok"]
+    for row in rows:
+        assert row["model"]
+        assert row["prompt_version"] == PROMPT_VERSION
+        assert row["tokens_in"] is not None
+        assert row["cost_usd"] is not None
+    assert rows[1]["cost_usd"] == 0
+    assert last_run(conn) == {"status": "ok", "error": None, "rows_in": 3, "rows_out": 2}
+    again = FakeMessagesAPI(answer("fire_again.json"))
+    second = run(conn, CappedClient(again, cap_usd=CAP, cap_tz="UTC"), store)
+    assert second.documents == 1
+    assert len(again.calls) == 1
+    assert docs[1] not in pending_documents(conn, PROMPT_VERSION, 50)
+    conn.commit()
+
+
+def test_cap_reached_on_the_third_document_stops_the_run(conn: Conn) -> None:
+    store = FakeStore()
+    docs = three_documents(conn, store)
+    api = FakeMessagesAPI(*(answer(a) for a in ANSWERS))
+    client = CappedClient(api, cap_usd=DEAR_CAP, cap_tz="UTC", prices=DEAR)
+    summary = run(conn, client, store)
+    assert summary.stopped_by_cap is True
+    assert summary.calls == 2
+    assert summary.spent_usd == Decimal("0.600000")
+    assert len(api.calls) == 2
+    count = conn.execute("SELECT count(*) AS n FROM extraction").fetchone()
+    conn.commit()
+    assert count == {"n": 2}
+    assert last_run(conn) == {"status": "ok", "error": "cap_reached", "rows_in": 3, "rows_out": 2}
+    assert pending_documents(conn, PROMPT_VERSION, 50) == [docs[2]]
+    conn.commit()
+
+
+def test_cap_reached_on_the_first_document_is_a_skipped_run(conn: Conn) -> None:
+    store = FakeStore()
+    three_documents(conn, store)
+    api = FakeMessagesAPI(answer("fire_three_units.json"))
+    client = CappedClient(api, cap_usd=Decimal("0.000001"), cap_tz="UTC")
+    summary = run(conn, client, store)
+    assert summary.stopped_by_cap is True
+    assert summary.documents == 0
+    assert api.calls == []
+    assert last_run(conn)["status"] == "skipped"
+    assert last_run(conn)["error"] == "cap_reached"
+
+
+def test_a_second_run_while_one_is_running_is_skipped(
+    conn: Conn, seeded_schema: str, app_url: str
+) -> None:
+    store = FakeStore()
+    three_documents(conn, store)
+    other = open_in_schema(app_url, seeded_schema)
+    try:
+        running = start_run(other, "extract", interval_min=0)
+        assert running is not None
+        api = FakeMessagesAPI()
+        summary = run(conn, CappedClient(api, cap_usd=CAP, cap_tz="UTC"), store)
+    finally:
+        other.close()
+    assert summary == NOTHING
+    assert api.calls == []
+    assert last_run(conn)["status"] == "skipped"
+    assert last_run(conn)["error"] == "already running"
+
+
+def test_an_unexpected_error_fails_the_run_and_propagates(conn: Conn) -> None:
+    store = FakeStore()
+    three_documents(conn, store)
+    api = FakeMessagesAPI(KeyError("unexpected"))
+    with pytest.raises(KeyError):
+        run(conn, CappedClient(api, cap_usd=CAP, cap_tz="UTC"), store)
+    outcome = last_run(conn)
+    assert outcome["status"] == "failed"
+    assert "KeyError" in outcome["error"]
+    count = conn.execute("SELECT count(*) AS n FROM extraction").fetchone()
+    conn.commit()
+    assert count == {"n": 0}
+
+
+def test_main_fails_on_config_before_any_call(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("APP_DATABASE_URL", "PG_HOST", "PG_APP_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    touched: list[str] = []
+
+    def refuse(*args: object, **kwargs: object) -> NoReturn:
+        touched.append("called")
+        raise AssertionError("no call may happen")
+
+    monkeypatch.setattr(pipeline, "anthropic_api", refuse)
+    monkeypatch.setattr(pipeline, "S3RawStore", refuse)
+    monkeypatch.setattr(pipeline, "connect", refuse)
+    assert pipeline.main(["run"]) != 0
+    assert touched == []
+    assert "PG_HOST" in capsys.readouterr().err

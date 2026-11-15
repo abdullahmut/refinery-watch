@@ -1,5 +1,8 @@
 """The extraction job: pending documents to extraction rows, outage rows and review items."""
 
+import argparse
+import logging
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -7,7 +10,15 @@ from typing import Final, Literal
 
 from psycopg.types.json import Jsonb
 
-from refinery_watch.db.connect import Conn
+from refinery_watch.config import (
+    ConfigError,
+    anthropic_api_key,
+    app_database_url,
+    object_store_settings,
+    spend_cap_tz,
+    spend_cap_usd,
+)
+from refinery_watch.db.connect import Conn, connect
 from refinery_watch.db.events import Written, require_row
 from refinery_watch.extract.matching import RefineryHit, RefineryMatcher, RefineryRef
 from refinery_watch.extract.prompt import (
@@ -16,7 +27,7 @@ from refinery_watch.extract.prompt import (
     build_request,
     document_text,
 )
-from refinery_watch.extract.reference import load_source
+from refinery_watch.extract.reference import load_refineries, load_source
 from refinery_watch.extract.resolve import (
     Corroborated,
     KeptRefused,
@@ -29,10 +40,17 @@ from refinery_watch.extract.resolve import (
 from refinery_watch.extract.review import add_review
 from refinery_watch.extract.schema import ExtractionOutput
 from refinery_watch.extract.validate import Candidate, Rejected, validate_event
-from refinery_watch.llm.client import CallOutcome, CappedClient
-from refinery_watch.objects import ObjectStoreError, RawReader
+from refinery_watch.llm.client import CallOutcome, CappedClient, CapReached, anthropic_api
+from refinery_watch.llm.pricing import EXTRACT_TIMEOUT_S
+from refinery_watch.objects import ObjectStoreError, RawReader, S3RawStore
+from refinery_watch.sources.store import RunOutcome, finish_run, start_run
 from refinery_watch.sources.text import content_sha256, decode_html, page_text
 
+log = logging.getLogger(__name__)
+
+JOB: Final = "extract"
+DEFAULT_LIMIT: Final = 50
+CAP_NOTE: Final = "cap_reached"
 MAX_API_ATTEMPTS: Final = 3
 ExtractionStatus = Literal["ok", "invalid_output", "api_error"]
 
@@ -328,3 +346,122 @@ def extract_document(
     result.extraction_ok = True
     _write(conn, result, doc, extraction_id, outcome.output, hits, refs, matcher)
     return result
+
+
+@dataclass(frozen=True, slots=True)
+class RunSummary:
+    documents: int
+    calls: int
+    written: int
+    revised: int
+    corroborated: int
+    reviewed: int
+    spent_usd: Decimal
+    stopped_by_cap: bool
+
+
+NOTHING: Final = RunSummary(0, 0, 0, 0, 0, 0, Decimal(0), stopped_by_cap=False)
+
+
+def _summary(results: Sequence[DocumentResult], stopped_by_cap: bool) -> RunSummary:
+    return RunSummary(
+        documents=len(results),
+        calls=sum(r.called for r in results),
+        written=sum(r.written for r in results),
+        revised=sum(r.revised for r in results),
+        corroborated=sum(r.corroborated for r in results),
+        reviewed=sum(r.reviewed for r in results),
+        spent_usd=sum((r.cost_usd for r in results), Decimal(0)),
+        stopped_by_cap=stopped_by_cap,
+    )
+
+
+def run(
+    conn: Conn, client: CappedClient, store: RawReader, limit: int = DEFAULT_LIMIT
+) -> RunSummary:
+    """One extraction job run. A run already going makes this one a recorded skip.
+
+    CapReached stops the loop; the rest wait for the next day. Any other error fails the run
+    and propagates.
+    """
+    run_id = start_run(conn, JOB, interval_min=0)
+    if run_id is None:
+        return NOTHING
+    results: list[DocumentResult] = []
+    pending: list[int] = []
+    stopped = False
+    try:
+        refs = load_refineries(conn)
+        matcher = RefineryMatcher(refs)
+        by_id = {r.id: r for r in refs}
+        pending = pending_documents(conn, PROMPT_VERSION, limit)
+        conn.commit()
+        for doc_id in pending:
+            try:
+                results.append(
+                    extract_document(conn, client, store, matcher, by_id, doc_id, run_id)
+                )
+            except CapReached:
+                stopped = True
+                break
+    except Exception as exc:
+        rows_out = sum(r.extraction_ok for r in results)
+        finish_run(conn, run_id, RunOutcome("failed", len(pending), rows_out, _note(exc)))
+        raise
+    rows_out = sum(r.extraction_ok for r in results)
+    if stopped:
+        status: Literal["ok", "skipped"] = "ok" if results else "skipped"
+        finish_run(conn, run_id, RunOutcome(status, len(pending), rows_out, CAP_NOTE))
+    else:
+        finish_run(conn, run_id, RunOutcome("ok", len(pending), rows_out, None))
+    return _summary(results, stopped)
+
+
+def _note(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """python -m refinery_watch.extract run [--limit 50]"""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stdout)
+    parser = argparse.ArgumentParser(prog="python -m refinery_watch.extract")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run_parser = commands.add_parser("run")
+    run_parser.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+    if args.limit < 1:
+        sys.stderr.write("--limit must be at least 1\n")
+        return 2
+    try:
+        url = app_database_url()
+        api_key = anthropic_api_key()
+        cap = spend_cap_usd()
+        cap_tz = spend_cap_tz()
+        settings = object_store_settings()
+    except ConfigError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+    client = CappedClient(anthropic_api(api_key, EXTRACT_TIMEOUT_S), cap_usd=cap, cap_tz=cap_tz)
+    store = S3RawStore(settings)
+    conn = connect(url)
+    try:
+        summary = run(conn, client, store, args.limit)
+    finally:
+        conn.close()
+    log.info(
+        "job=%s documents=%d calls=%d written=%d revised=%d corroborated=%d reviewed=%d"
+        " spent_usd=%s stopped_by_cap=%s",
+        JOB,
+        summary.documents,
+        summary.calls,
+        summary.written,
+        summary.revised,
+        summary.corroborated,
+        summary.reviewed,
+        summary.spent_usd,
+        summary.stopped_by_cap,
+    )
+    return 0

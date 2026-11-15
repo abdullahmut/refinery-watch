@@ -1,0 +1,266 @@
+import logging
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from pydantic import BaseModel, ConfigDict
+from tests.llm.fake_api import FakeMessagesAPI, response
+
+from refinery_watch.db.connect import Conn
+from refinery_watch.llm import client as client_module
+from refinery_watch.llm.client import (
+    CallOutcome,
+    CappedClient,
+    CapReached,
+    LlmRequest,
+    anthropic_api,
+    request_bytes,
+)
+from refinery_watch.llm.pricing import (
+    EXTRACT_MODEL,
+    PRICES,
+    SUMMARY_MODEL,
+    UnknownModel,
+    Usage,
+    cost_usd,
+    estimate_usd,
+)
+from refinery_watch.llm.spend import SPEND_LOCK_KEY
+
+CAP = Decimal("1.50")
+BANNED = ("temperature", "top_p", "top_k", "tools", "tool_choice", "fallbacks", "betas")
+
+
+class Pair(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    a: int
+    b: str
+
+
+class FakeCursor:
+    def __init__(self, row: dict[str, Any] | None) -> None:
+        self.row = row
+
+    def fetchone(self) -> dict[str, Any] | None:
+        return self.row
+
+
+class FakeConn:
+    """Records statements. The spend query answers with `spent`."""
+
+    def __init__(self, spent: str = "0") -> None:
+        self.spent = Decimal(spent)
+        self.statements: list[tuple[str, object]] = []
+
+    def execute(self, sql: str, params: object = None) -> FakeCursor:
+        self.statements.append((sql, params))
+        if "llm_spend_usd" in sql:
+            return FakeCursor({"spent": self.spent})
+        return FakeCursor(None)
+
+    def locked(self) -> bool:
+        return any(
+            "pg_advisory_xact_lock" in sql and params == (SPEND_LOCK_KEY,)
+            for sql, params in self.statements
+        )
+
+
+def request(model: str = EXTRACT_MODEL, thinking_disabled: bool = True) -> LlmRequest:
+    return LlmRequest(
+        purpose="extraction",
+        model=model,
+        system="system prompt",
+        user="user message",
+        max_tokens=4096,
+        output_format=Pair,
+        effort="low",
+        thinking_disabled=thinking_disabled,
+    )
+
+
+def ok_answer(**over: Any) -> dict[str, Any]:
+    return response(parsed=Pair(a=1, b="x"), **over)
+
+
+def run(
+    api: FakeMessagesAPI, req: LlmRequest | None = None, spent: str = "0"
+) -> tuple[CallOutcome, list[CallOutcome], FakeConn]:
+    conn = FakeConn(spent)
+    recorded: list[CallOutcome] = []
+    capped = CappedClient(api, cap_usd=CAP, cap_tz="UTC")
+    outcome = capped.call(cast(Conn, conn), req or request(), recorded.append)
+    return outcome, recorded, conn
+
+
+def test_parse_gets_the_exact_arguments() -> None:
+    api = FakeMessagesAPI(ok_answer())
+    run(api)
+    (call,) = api.calls
+    assert call["model"] == EXTRACT_MODEL
+    assert call["max_tokens"] == 4096
+    assert call["output_format"] is Pair
+    assert call["output_config"] == {"effort": "low"}
+    assert call["thinking"] == {"type": "disabled"}
+    assert call["system"] == "system prompt"
+    assert call["messages"] == [{"role": "user", "content": "user message"}]
+    assert not set(BANNED) & set(call)
+
+
+def test_summary_model_gets_its_own_thinking_off_form() -> None:
+    api = FakeMessagesAPI(ok_answer(model=SUMMARY_MODEL))
+    run(api, request(SUMMARY_MODEL))
+    assert api.calls[0]["thinking"] == {"type": "between_tools"}
+
+
+def test_thinking_left_on_sends_no_thinking_key() -> None:
+    api = FakeMessagesAPI(ok_answer())
+    run(api, request(thinking_disabled=False))
+    assert "thinking" not in api.calls[0]
+
+
+def test_success_records_once_with_tokens_and_cost() -> None:
+    api = FakeMessagesAPI(ok_answer(input_tokens=1500, output_tokens=300))
+    outcome, recorded, conn = run(api)
+    assert recorded == [outcome]
+    assert outcome.status == "ok"
+    assert (outcome.tokens_in, outcome.tokens_out) == (1500, 300)
+    assert outcome.cost_usd == cost_usd(Usage(1500, 300), PRICES[EXTRACT_MODEL])
+    assert outcome.cost_usd == Decimal("0.000300")
+    assert outcome.cost_estimated is False
+    assert outcome.output == Pair(a=1, b="x")
+    assert outcome.model == EXTRACT_MODEL
+    assert outcome.error is None
+    assert conn.locked()
+
+
+def test_content_is_read_by_block_type() -> None:
+    api = FakeMessagesAPI(ok_answer(text='{"a": 1, "b": "x"}', thinking_first=True))
+    outcome, _, _ = run(api)
+    assert outcome.raw_output == '{"a": 1, "b": "x"}'
+    assert outcome.output == Pair(a=1, b="x")
+
+
+def test_no_code_indexes_the_first_content_block() -> None:
+    source = Path(client_module.__file__ or "").read_text(encoding="utf-8")
+    assert "content[0]" not in source
+
+
+def test_refusal_is_recorded_with_its_category_and_cost() -> None:
+    api = FakeMessagesAPI(
+        response(
+            text=None,
+            stop_reason="refusal",
+            refusal_category="cyber",
+            refusal_explanation="declined",
+            input_tokens=1000,
+            output_tokens=2,
+        )
+    )
+    outcome, recorded, _ = run(api)
+    assert recorded == [outcome]
+    assert outcome.status == "refused"
+    assert outcome.refusal_category == "cyber"
+    assert outcome.output is None
+    assert outcome.error is not None
+    assert "cyber" in outcome.error
+    assert "declined" in outcome.error
+    assert outcome.cost_usd == cost_usd(Usage(1000, 2), PRICES[EXTRACT_MODEL])
+
+
+def test_max_tokens_is_truncated_with_cost() -> None:
+    api = FakeMessagesAPI(response(text='{"a": 1', stop_reason="max_tokens", output_tokens=4096))
+    outcome, recorded, _ = run(api)
+    assert recorded == [outcome]
+    assert outcome.status == "truncated"
+    assert outcome.output is None
+    assert outcome.raw_output == '{"a": 1'
+    assert outcome.cost_usd == cost_usd(Usage(1500, 4096), PRICES[EXTRACT_MODEL])
+
+
+def test_missing_parsed_output_is_ok_with_no_object() -> None:
+    api = FakeMessagesAPI(response(text="not json"))
+    outcome, recorded, _ = run(api)
+    assert recorded == [outcome]
+    assert outcome.status == "ok"
+    assert outcome.output is None
+    assert outcome.error is not None
+
+
+def test_cap_reached_before_parse_and_before_record() -> None:
+    api = FakeMessagesAPI(ok_answer())
+    recorded: list[CallOutcome] = []
+    capped = CappedClient(api, cap_usd=CAP, cap_tz="UTC")
+    conn = FakeConn("1.50")
+    with pytest.raises(CapReached) as info:
+        capped.call(cast(Conn, conn), request(), recorded.append)
+    assert api.calls == []
+    assert recorded == []
+    assert info.value.spent == Decimal("1.50")
+    assert info.value.cap == CAP
+    assert info.value.estimate == capped.estimate(request())
+
+
+def test_cap_allows_a_call_exactly_at_the_cap() -> None:
+    capped = CappedClient(FakeMessagesAPI(), cap_usd=CAP, cap_tz="UTC")
+    estimate = capped.estimate(request())
+    api = FakeMessagesAPI(ok_answer())
+    outcome, _, _ = run(api, spent=str(CAP - estimate))
+    assert outcome.status == "ok"
+
+
+def test_estimate_counts_system_user_and_schema_bytes() -> None:
+    req = request()
+    capped = CappedClient(FakeMessagesAPI(), cap_usd=CAP, cap_tz="UTC")
+    assert request_bytes(req) > len("system prompt") + len("user message")
+    assert capped.estimate(req) == estimate_usd(request_bytes(req), 4096, PRICES[EXTRACT_MODEL])
+
+
+def test_unknown_model_raises_before_the_lock() -> None:
+    api = FakeMessagesAPI(ok_answer())
+    conn = FakeConn()
+    capped = CappedClient(api, cap_usd=CAP, cap_tz="UTC")
+    with pytest.raises(UnknownModel):
+        capped.call(cast(Conn, conn), request("no-such-model"), lambda o: None)
+    assert conn.statements == []
+    assert api.calls == []
+
+
+def test_cache_tokens_are_charged_and_logged(caplog: pytest.LogCaptureFixture) -> None:
+    api = FakeMessagesAPI(ok_answer(input_tokens=1000, output_tokens=0, cache_read=10_000))
+    with caplog.at_level(logging.WARNING, logger="refinery_watch.llm.client"):
+        outcome, _, _ = run(api)
+    assert outcome.tokens_in == 11_000
+    assert outcome.cost_usd == cost_usd(
+        Usage(1000, 0, cache_read_tokens=10_000), PRICES[EXTRACT_MODEL]
+    )
+    assert outcome.cost_usd == Decimal("0.000200")
+    assert "cache tokens" in caplog.text
+
+
+def test_each_call_logs_one_line(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="refinery_watch.llm.client"):
+        run(FakeMessagesAPI(ok_answer()))
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm call")]
+    assert len(lines) == 1
+    assert "purpose=extraction" in lines[0]
+    assert "cost_usd=0.000300" in lines[0]
+
+
+def test_record_error_propagates() -> None:
+    api = FakeMessagesAPI(ok_answer())
+    capped = CappedClient(api, cap_usd=CAP, cap_tz="UTC")
+
+    def record(outcome: CallOutcome) -> None:
+        raise RuntimeError("insert failed")
+
+    with pytest.raises(RuntimeError, match="insert failed"):
+        capped.call(cast(Conn, FakeConn()), request(), record)
+
+
+def test_anthropic_api_turns_sdk_retries_off() -> None:
+    api = anthropic_api("test-key", 60.0)
+    sdk_client = api._client  # type: ignore[attr-defined]
+    assert sdk_client.max_retries == 0
+    assert sdk_client.timeout == 60.0
+    assert sdk_client.api_key == "test-key"

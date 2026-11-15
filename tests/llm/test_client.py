@@ -3,6 +3,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
+import anthropic
+import httpx2
 import pytest
 from pydantic import BaseModel, ConfigDict
 from tests.llm.fake_api import FakeMessagesAPI, response
@@ -15,11 +17,13 @@ from refinery_watch.llm.client import (
     CapReached,
     LlmRequest,
     anthropic_api,
+    json_schema_for,
     request_bytes,
 )
 from refinery_watch.llm.pricing import (
     EXTRACT_MODEL,
     PRICES,
+    REQUEST_OVERHEAD_TOKENS,
     SUMMARY_MODEL,
     UnknownModel,
     Usage,
@@ -93,14 +97,18 @@ def run(
     return outcome, recorded, conn
 
 
-def test_parse_gets_the_exact_arguments() -> None:
+def test_create_gets_the_exact_arguments() -> None:
     api = FakeMessagesAPI(ok_answer())
     run(api)
     (call,) = api.calls
+    assert api.methods == ["create"]
     assert call["model"] == EXTRACT_MODEL
     assert call["max_tokens"] == 4096
-    assert call["output_format"] is Pair
-    assert call["output_config"] == {"effort": "low"}
+    assert call["output_config"] == {
+        "effort": "low",
+        "format": {"type": "json_schema", "schema": json_schema_for(Pair)},
+    }
+    assert "output_format" not in call
     assert call["thinking"] == {"type": "disabled"}
     assert call["system"] == "system prompt"
     assert call["messages"] == [{"role": "user", "content": "user message"}]
@@ -176,6 +184,23 @@ def test_max_tokens_is_truncated_with_cost() -> None:
     assert outcome.output is None
     assert outcome.raw_output == '{"a": 1'
     assert outcome.cost_usd == cost_usd(Usage(1500, 4096), PRICES[EXTRACT_MODEL])
+
+
+def test_schema_is_made_from_the_class() -> None:
+    schema = json_schema_for(Pair)
+    assert schema["additionalProperties"] is False
+    assert schema["required"] == ["a", "b"]
+
+
+def test_reply_failing_validation_keeps_its_usage() -> None:
+    api = FakeMessagesAPI(response(text='{"a": "one", "b": "x"}', input_tokens=900))
+    outcome, recorded, _ = run(api)
+    assert recorded == [outcome]
+    assert outcome.status == "ok"
+    assert outcome.output is None
+    assert outcome.raw_output == '{"a": "one", "b": "x"}'
+    assert outcome.tokens_in == 900
+    assert outcome.cost_usd == cost_usd(Usage(900, 300), PRICES[EXTRACT_MODEL])
 
 
 def test_missing_parsed_output_is_ok_with_no_object() -> None:
@@ -264,3 +289,80 @@ def test_anthropic_api_turns_sdk_retries_off() -> None:
     assert sdk_client.max_retries == 0
     assert sdk_client.timeout == 60.0
     assert sdk_client.api_key == "test-key"
+
+
+URL = "http://127.0.0.1:9/v1/messages"
+
+
+def _http_request() -> httpx2.Request:
+    return httpx2.Request("POST", URL)
+
+
+def _status_error(cls: type[anthropic.APIStatusError], code: int) -> anthropic.APIStatusError:
+    return cls(f"error {code}", response=httpx2.Response(code, request=_http_request()), body=None)
+
+
+def test_rate_limit_is_an_unbilled_api_error() -> None:
+    api = FakeMessagesAPI(_status_error(anthropic.RateLimitError, 429))
+    outcome, recorded, _ = run(api)
+    assert recorded == [outcome]
+    assert outcome.status == "api_error"
+    assert outcome.error == "rate_limited"
+    assert (outcome.tokens_in, outcome.tokens_out, outcome.cost_usd) == (0, 0, Decimal(0))
+    assert outcome.cost_estimated is False
+    assert outcome.model == EXTRACT_MODEL
+
+
+def test_rate_limit_is_caught_before_the_status_error() -> None:
+    assert issubclass(anthropic.RateLimitError, anthropic.APIStatusError)
+
+
+@pytest.mark.parametrize(
+    ("cls", "code"),
+    [
+        (anthropic.InternalServerError, 500),
+        (anthropic.OverloadedError, 529),
+        (anthropic.BadRequestError, 400),
+        (anthropic.APIStatusError, 503),
+    ],
+)
+def test_status_errors_are_unbilled_api_errors(
+    cls: type[anthropic.APIStatusError], code: int
+) -> None:
+    api = FakeMessagesAPI(_status_error(cls, code))
+    outcome, recorded, _ = run(api)
+    assert recorded == [outcome]
+    assert outcome.status == "api_error"
+    assert outcome.cost_usd == Decimal(0)
+    assert outcome.error is not None
+    assert f"status={code}" in outcome.error
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        anthropic.APITimeoutError(request=_http_request()),
+        anthropic.APIConnectionError(request=_http_request()),
+    ],
+)
+def test_timeouts_are_charged_at_the_estimate(exc: Exception) -> None:
+    api = FakeMessagesAPI(exc)
+    outcome, recorded, _ = run(api)
+    capped = CappedClient(FakeMessagesAPI(), cap_usd=CAP, cap_tz="UTC")
+    assert recorded == [outcome]
+    assert outcome.status == "timeout"
+    assert outcome.cost_usd == capped.estimate(request())
+    assert outcome.cost_estimated is True
+    assert outcome.tokens_in == request_bytes(request()) + REQUEST_OVERHEAD_TOKENS
+    assert outcome.tokens_out == 4096
+    assert outcome.error is not None
+    assert "estimate" in outcome.error
+
+
+def test_other_exceptions_propagate_unrecorded() -> None:
+    api = FakeMessagesAPI(KeyError("boom"))
+    recorded: list[CallOutcome] = []
+    capped = CappedClient(api, cap_usd=CAP, cap_tz="UTC")
+    with pytest.raises(KeyError):
+        capped.call(cast(Conn, FakeConn()), request(), recorded.append)
+    assert recorded == []

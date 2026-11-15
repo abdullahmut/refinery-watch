@@ -8,13 +8,14 @@ from decimal import Decimal
 from typing import Any, Literal, Protocol, cast
 
 import anthropic
-from anthropic.types import ParsedMessage
-from pydantic import BaseModel
+from anthropic.types import Message
+from pydantic import BaseModel, ValidationError
 
 from refinery_watch.db.connect import Conn
 from refinery_watch.llm.pricing import (
     EXTRACT_TIMEOUT_S,
     PRICES,
+    REQUEST_OVERHEAD_TOKENS,
     ModelPrice,
     Usage,
     cost_usd,
@@ -32,7 +33,7 @@ Effort = Literal["low", "medium", "high"]
 
 
 class MessagesAPI(Protocol):
-    def parse(self, **kwargs: object) -> ParsedMessage[BaseModel]: ...
+    def create(self, **kwargs: object) -> Message: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,18 +72,33 @@ class CapReached(RuntimeError):  # noqa: N818
         super().__init__(f"spend cap reached: spent={spent} estimate={estimate} cap={cap}")
 
 
+def json_schema_for(output_format: type[BaseModel]) -> dict[str, object]:
+    """The schema sent for structured output, made from the class the reply is validated with."""
+    schema: dict[str, object] = anthropic.transform_schema(output_format.model_json_schema())
+    return schema
+
+
 def request_bytes(request: LlmRequest) -> int:
     """UTF-8 bytes of everything sent: system prompt, user message and output schema."""
-    schema = json.dumps(request.output_format.model_json_schema())
+    schema = json.dumps(json_schema_for(request.output_format))
     return sum(len(part.encode("utf-8")) for part in (request.system, request.user, schema))
 
 
-def _text(response: ParsedMessage[BaseModel]) -> str | None:
+def _text(response: Message) -> str | None:
     texts = [block.text for block in response.content if block.type == "text"]
     return "".join(texts) if texts else None
 
 
-def _usage(response: ParsedMessage[BaseModel]) -> Usage:
+def _validated(output_format: type[BaseModel], text: str | None) -> BaseModel | None:
+    if text is None:
+        return None
+    try:
+        return output_format.model_validate_json(text)
+    except ValidationError:
+        return None
+
+
+def _usage(response: Message) -> Usage:
     usage = response.usage
     return Usage(
         input_tokens=usage.input_tokens,
@@ -125,8 +141,7 @@ class CappedClient:
         estimate = self.estimate(request)
         if not cap_allows(spent, estimate, self._cap):
             raise CapReached(spent, estimate, self._cap)
-        response = self._api.parse(**self._arguments(request))
-        outcome = self._outcome(request, response, price)
+        outcome = self._send(request, price)
         record(outcome)
         log.info(
             "llm call purpose=%s model=%s tokens_in=%d tokens_out=%d cost_usd=%s status=%s",
@@ -139,23 +154,66 @@ class CappedClient:
         )
         return outcome
 
+    def _send(self, request: LlmRequest, price: ModelPrice) -> CallOutcome:
+        try:
+            response = self._api.create(**self._arguments(request))
+        except anthropic.RateLimitError:
+            return self._not_billed(request, "rate_limited")
+        except anthropic.APIStatusError as exc:
+            return self._not_billed(request, f"status={exc.status_code} {type(exc).__name__}")
+        except anthropic.APITimeoutError:
+            return self._estimated(request, price, "timeout")
+        except anthropic.APIConnectionError:
+            return self._estimated(request, price, "connection error")
+        return self._outcome(request, response, price)
+
+    def _not_billed(self, request: LlmRequest, error: str) -> CallOutcome:
+        return CallOutcome(
+            status="api_error",
+            model=request.model,
+            tokens_in=0,
+            tokens_out=0,
+            cost_usd=Decimal(0),
+            cost_estimated=False,
+            output=None,
+            raw_output=None,
+            refusal_category=None,
+            error=error,
+        )
+
+    def _estimated(self, request: LlmRequest, price: ModelPrice, what: str) -> CallOutcome:
+        """The API may have done the work, so the call is charged at its full estimate."""
+        return CallOutcome(
+            status="timeout",
+            model=request.model,
+            tokens_in=request_bytes(request) + REQUEST_OVERHEAD_TOKENS,
+            tokens_out=request.max_tokens,
+            cost_usd=estimate_usd(request_bytes(request), request.max_tokens, price),
+            cost_estimated=True,
+            output=None,
+            raw_output=None,
+            refusal_category=None,
+            error=f"{what}; cost is the estimate",
+        )
+
     def _arguments(self, request: LlmRequest) -> dict[str, Any]:
+        """Structured output through create, so a reply that fails validation keeps its usage."""
         arguments: dict[str, Any] = {
             "model": request.model,
             "max_tokens": request.max_tokens,
             "system": request.system,
             "messages": [{"role": "user", "content": request.user}],
-            "output_format": request.output_format,
-            "output_config": {"effort": request.effort},
+            "output_config": {
+                "effort": request.effort,
+                "format": {"type": "json_schema", "schema": json_schema_for(request.output_format)},
+            },
             "timeout": self._timeout_s,
         }
         if request.thinking_disabled:
             arguments["thinking"] = dict(thinking_off(request.model))
         return arguments
 
-    def _outcome(
-        self, request: LlmRequest, response: ParsedMessage[BaseModel], price: ModelPrice
-    ) -> CallOutcome:
+    def _outcome(self, request: LlmRequest, response: Message, price: ModelPrice) -> CallOutcome:
         usage = _usage(response)
         if usage.cache_read_tokens or usage.cache_write_tokens:
             log.warning(
@@ -164,6 +222,7 @@ class CappedClient:
                 usage.cache_write_tokens,
             )
         status: CallStatus = "ok"
+        raw_output = _text(response)
         output: BaseModel | None = None
         category: str | None = None
         error: str | None = None
@@ -177,11 +236,9 @@ class CappedClient:
             status = "truncated"
             error = "output truncated at max_tokens"
         else:
-            parsed = response.parsed_output
-            if isinstance(parsed, request.output_format):
-                output = parsed
-            else:
-                error = "no valid parsed output"
+            output = _validated(request.output_format, raw_output)
+            if output is None:
+                error = "no valid output"
         return CallOutcome(
             status=status,
             model=response.model,
@@ -190,7 +247,7 @@ class CappedClient:
             cost_usd=cost_usd(usage, price),
             cost_estimated=False,
             output=output,
-            raw_output=_text(response),
+            raw_output=raw_output,
             refusal_category=category,
             error=error,
         )

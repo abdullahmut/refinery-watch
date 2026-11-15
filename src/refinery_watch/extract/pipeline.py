@@ -4,7 +4,7 @@ import argparse
 import logging
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Final, Literal
 
@@ -19,7 +19,7 @@ from refinery_watch.config import (
     spend_cap_usd,
 )
 from refinery_watch.db.connect import Conn, connect
-from refinery_watch.db.events import Written, require_row
+from refinery_watch.db.events import NewEventRow, Written, require_row
 from refinery_watch.extract.matching import RefineryHit, RefineryMatcher, RefineryRef
 from refinery_watch.extract.prompt import (
     PROMPT_VERSION,
@@ -38,7 +38,7 @@ from refinery_watch.extract.resolve import (
     write_candidate,
 )
 from refinery_watch.extract.review import add_review
-from refinery_watch.extract.schema import ExtractionOutput
+from refinery_watch.extract.schema import ExtractedEvent, ExtractionOutput
 from refinery_watch.extract.validate import Candidate, Rejected, validate_event
 from refinery_watch.llm.client import CallOutcome, CappedClient, CapReached, anthropic_api
 from refinery_watch.llm.pricing import EXTRACT_TIMEOUT_S
@@ -55,6 +55,19 @@ MAX_API_ATTEMPTS: Final = 3
 ExtractionStatus = Literal["ok", "invalid_output", "api_error"]
 
 
+@dataclass(frozen=True, slots=True)
+class EventOutcome:
+    """One model event: as given, the row built from it, and what writing it returned.
+
+    row is None when validate_event rejected it. resolution is None when rejected, or when a
+    pipeline error left it unwritten.
+    """
+
+    event: ExtractedEvent
+    row: NewEventRow | None
+    resolution: Resolution | None
+
+
 @dataclass(slots=True)
 class DocumentResult:
     """What one document produced, for the run summary."""
@@ -66,6 +79,7 @@ class DocumentResult:
     revised: int = 0
     corroborated: int = 0
     reviewed: int = 0
+    events: list[EventOutcome] = field(default_factory=list)
 
     def count(self, resolution: Resolution) -> None:
         if isinstance(resolution, Written):
@@ -260,6 +274,7 @@ def _write(
     """Step 5. No model call, fetch or object store read happens from here on."""
     checked = [validate_event(e, doc, hits, refs, extraction_id) for e in output.events]
     candidates = order_for_write([c for c in checked if isinstance(c, Candidate)])
+    resolutions: dict[int, Resolution] = {}
     done = 0
     try:
         for rejected in (c for c in checked if isinstance(c, Rejected)):
@@ -274,11 +289,23 @@ def _write(
             )
         conn.commit()
         for cand in candidates:
-            result.count(write_candidate(conn, cand))
+            resolution = write_candidate(conn, cand)
+            resolutions[id(cand)] = resolution
+            result.count(resolution)
             done += 1
         _notes(conn, result, doc, extraction_id, output, matcher)
     except Exception as exc:
         _pipeline_error(conn, result, doc, extraction_id, candidates[done:], exc)
+    result.events = [_event_outcome(c, resolutions) for c in checked]
+
+
+def _event_outcome(
+    checked: Candidate | Rejected, resolutions: Mapping[int, Resolution]
+) -> EventOutcome:
+    """In output order. Unwritten candidates keep their row with no resolution."""
+    if isinstance(checked, Rejected):
+        return EventOutcome(checked.event, None, None)
+    return EventOutcome(checked.event, checked.row, resolutions.get(id(checked)))
 
 
 def _pipeline_error(

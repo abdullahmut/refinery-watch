@@ -15,7 +15,7 @@ from tests.llm.fake_api import FakeMessagesAPI, response
 from tests.sources.helpers import FakeStore
 
 from refinery_watch.db.connect import Conn
-from refinery_watch.db.events import WRITE_LOCK_KEY
+from refinery_watch.db.events import WRITE_LOCK_KEY, Written
 from refinery_watch.extract import pipeline, resolve
 from refinery_watch.extract.matching import RefineryMatcher
 from refinery_watch.extract.pipeline import (
@@ -532,6 +532,76 @@ def test_two_runs_over_a_missing_object_read_once_and_review_once(conn: Conn) ->
     ).fetchall()
     conn.commit()
     assert [r["reason"] for r in found] == ["pipeline_error"]
+
+
+def answer_with(name: str, edit: Any) -> dict[str, Any]:
+    """A saved fixture with its output changed by `edit` before it is served."""
+    saved: dict[str, Any] = json.loads((RESPONSES / name).read_text(encoding="utf-8"))
+    output = saved.pop("output")
+    edit(output)
+    return response(json.dumps(output), **saved)
+
+
+def restart_first(output: dict[str, Any]) -> None:
+    events = output["events"]
+    restart = {**events[0], "event_type": "restart", "start_date": "2026-09-04"}
+    output["events"] = [restart, events[0], {**events[1], "evidence": "not in the article"}]
+
+
+def test_event_outcomes_follow_output_order_with_rows_and_resolutions(conn: Conn) -> None:
+    job = Job(conn, answer_with("fire_three_units.json", restart_first))
+    doc = store_article(conn, job.store, "testville_fire.html")
+    result = job.extract(doc)
+    kinds = [(e.event.event_type, e.event.unit_code) for e in result.events]
+    assert kinds == [("restart", "CDU"), ("unplanned", "CDU"), ("unplanned", "VDU")]
+    restart, outage, rejected = result.events
+    assert isinstance(outage.resolution, Written)
+    assert outage.row is not None
+    assert outage.row.event_type == "unplanned"
+    assert isinstance(restart.resolution, Written)
+    assert restart.resolution.ends_event_id == outage.resolution.id
+    assert (rejected.row, rejected.resolution) == (None, None)
+    assert (result.written, result.reviewed) == (2, 3)
+
+
+def test_unwritten_candidates_keep_their_row_and_no_resolution(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = Job(conn, answer("fire_three_units.json"))
+    doc = store_article(conn, job.store, "testville_fire.html")
+    real = resolve.write_candidate
+    calls: list[int] = []
+
+    def failing(c: Conn, cand: Candidate) -> object:
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("write failed")
+        return real(c, cand)
+
+    monkeypatch.setattr(pipeline, "write_candidate", failing)
+    result = job.extract(doc)
+    assert [e.event.unit_code for e in result.events] == ["CDU", "VDU", "FCC"]
+    assert isinstance(result.events[0].resolution, Written)
+    for unwritten in result.events[1:]:
+        assert unwritten.row is not None
+        assert unwritten.resolution is None
+
+
+@pytest.mark.parametrize("fixture", ["invalid.json", "refusal.json"])
+def test_a_document_that_never_reached_the_writes_has_no_events(conn: Conn, fixture: str) -> None:
+    job = Job(conn, answer(fixture))
+    doc = store_article(conn, job.store, "testville_fire.html")
+    assert job.extract(doc).events == []
+
+
+def test_no_candidates_and_load_failures_have_no_events(conn: Conn) -> None:
+    job = Job(conn)
+    doc = store_article(conn, job.store, "testville_fire.html")
+    job.matcher = RefineryMatcher([])
+    assert job.extract(doc).events == []
+    missing = store_article(conn, job.store, "testville_restart.html")
+    job.store.objects.clear()
+    assert job.extract(missing).events == []
 
 
 def _rate_limited() -> anthropic.RateLimitError:

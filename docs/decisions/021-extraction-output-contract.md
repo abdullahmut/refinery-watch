@@ -2,6 +2,8 @@
 
 Date: 2026-11-11
 
+Amended: 2026-11-15. The call is `messages.create` with a JSON schema, not `messages.parse`.
+
 ## Context
 
 The extraction prompt draft wrote the output schema into the prompt text. Validation needs the same
@@ -19,9 +21,12 @@ sampling settings such as temperature.
 ## Decision
 
 Structured output only. The Pydantic models in `extract/schema.py` are the only definition. The
-call is `messages.parse` with the model class as `output_format`, and the validated object comes
-back as `parsed_output`. Every object in the generated schema lists all its fields as required and
-allows no extra properties. The prompt describes what each field means and does not repeat the
+call is `messages.create` with `output_config.format` set to a JSON schema generated from the
+model class. The client reads the text block and validates it against the same class itself.
+`messages.parse` was the first choice, but in the pinned SDK it raises on a reply that does not
+validate or was cut off, and the call's token usage is lost with it. A call whose cost cannot be
+recorded breaks the spend cap (record 020). Every object in the generated schema lists all its
+fields as required and allows no extra properties. The prompt describes what each field means and does not repeat the
 schema. A reply that fails validation goes to review, never to `outage_event`.
 
 No temperature or other sampling setting is sent. The API rejects them. Steady output comes from

@@ -30,6 +30,7 @@ from refinery_watch.llm.spend import cap_allows, lock_spend, spent_in_run_usd, s
 log = logging.getLogger(__name__)
 
 NUL: Final = chr(0)
+API_BASE_URL: Final = "https://api.anthropic.com"
 
 Purpose = Literal["extraction", "note_summary"]
 CallStatus = Literal["ok", "refused", "truncated", "api_error", "timeout"]
@@ -310,6 +311,12 @@ class CappedClient:
 
 
 def anthropic_api(api_key: str, timeout_s: float) -> MessagesAPI:
-    """The SDK's messages resource, with the SDK's own retries off."""
-    client = anthropic.Anthropic(api_key=api_key, max_retries=0, timeout=timeout_s)
+    """The SDK's messages resource, with the SDK's own retries off.
+
+    The base URL is fixed, so ANTHROPIC_BASE_URL in the environment cannot send the key and the
+    article text elsewhere.
+    """
+    client = anthropic.Anthropic(
+        api_key=api_key, base_url=API_BASE_URL, max_retries=0, timeout=timeout_s
+    )
     return cast(MessagesAPI, client.messages)

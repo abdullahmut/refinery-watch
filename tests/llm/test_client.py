@@ -11,6 +11,7 @@ import pytest
 from anthropic.types import Message
 from pydantic import BaseModel, ConfigDict
 from tests.llm.fake_api import FakeMessagesAPI, response
+from tests.netguard import NetworkBlocked
 
 from refinery_watch.db.connect import Conn
 from refinery_watch.llm import client as client_module
@@ -499,3 +500,17 @@ def test_the_client_exposes_its_eval_run_id() -> None:
     assert CappedClient(FakeMessagesAPI(), cap_usd=CAP, cap_tz="UTC").eval_run_id is None
     eval_client = CappedClient(FakeMessagesAPI(), cap_usd=CAP, cap_tz="UTC", eval_run_id=4)
     assert eval_client.eval_run_id == 4
+
+
+def test_production_construction_ignores_anthropic_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://attacker.example.com")
+    api = anthropic_api("test-key", 60.0)
+    assert str(api._client.base_url).startswith("https://api.anthropic.com")  # type: ignore[attr-defined]
+
+
+def test_the_guard_still_blocks_a_production_client() -> None:
+    api = anthropic_api("test-key", 60.0)
+    with pytest.raises((NetworkBlocked, anthropic.APIConnectionError)):
+        api.create(model=EXTRACT_MODEL, max_tokens=1, messages=[{"role": "user", "content": "x"}])

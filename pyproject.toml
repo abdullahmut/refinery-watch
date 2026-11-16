@@ -12,6 +12,7 @@ dependencies = [
     "anthropic>=1.17.0",
     "defusedxml>=0.7.1",
     "httpx>=0.28.1",
+    "httpx2==2.16.0",
     "minio>=7.2.20",
     "psycopg[binary]>=3.3.8",
     "pydantic>=2.14.3",

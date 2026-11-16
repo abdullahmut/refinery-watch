@@ -2,20 +2,24 @@ import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from refinery_watch.db.events import NewEventRow, Review, Written
+from refinery_watch.extract import golden as golden_module
 from refinery_watch.extract.golden import (
     FieldScore,
     GoldArticle,
     GoldenSet,
     GoldEvent,
+    MaxUsdRefused,
     PredictedEvent,
     RunFacts,
     SetScore,
     load_golden,
     pair_fields,
+    parse_max_usd,
     render_json,
     render_markdown,
     score,
@@ -290,3 +294,64 @@ def test_reports_list_fields_in_order_and_hold_no_text(tmp_path: Path) -> None:
     assert data["max_usd"] == "2.00"
     assert data["events_written"]["recall"] == 0.6
     assert "cap_usd: 2.00" in markdown
+
+
+def test_parse_max_usd_defaults_and_accepts() -> None:
+    assert parse_max_usd(None) == Decimal("2.00")
+    assert parse_max_usd("2.00") == Decimal("2.00")
+    assert parse_max_usd("0.10") == Decimal("0.10")
+
+
+@pytest.mark.parametrize("text", ["2.01", "2.000001", "0", "-1", "abc", "NaN", "Infinity"])
+def test_parse_max_usd_refuses(text: str) -> None:
+    with pytest.raises(MaxUsdRefused, match=r"2[.]00"):
+        parse_max_usd(text)
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def hook(self, name: str) -> Any:
+        def record(*args: object, **kwargs: object) -> Any:
+            self.calls.append(name)
+            raise AssertionError(f"{name} was called")
+
+        return record
+
+
+@pytest.fixture
+def recorder(monkeypatch: pytest.MonkeyPatch) -> Recorder:
+    rec = Recorder()
+    for name in ("_setting", "load_golden", "run_golden", "_admin", "_open", "anthropic_api"):
+        monkeypatch.setattr(golden_module, name, rec.hook(name))
+    return rec
+
+
+@pytest.mark.parametrize("mode", [["--replay", "somewhere"], ["--live", "--yes"]])
+def test_a_max_usd_over_the_ceiling_exits_two_before_anything(
+    recorder: Recorder, mode: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert golden_module.main([*mode, "--max-usd", "2.01"]) == 2
+    assert recorder.calls == []
+    assert "2.00" in capsys.readouterr().err
+
+
+def test_live_without_yes_is_refused(recorder: Recorder) -> None:
+    assert golden_module.main(["--live"]) == 2
+    assert recorder.calls == []
+
+
+def test_a_non_loopback_database_is_refused_before_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = {
+        "GOLDEN_PATH": "golden.json",
+        "GOLDEN_FIXTURES_DIR": "pages",
+        "GOLDEN_DATABASE_URL": "postgresql://u:p@db.example.com/x",
+    }
+    ran: list[str] = []
+    monkeypatch.setattr(golden_module, "_setting", lambda name: settings.get(name, ""))
+    monkeypatch.setattr(golden_module, "run_golden", lambda *a, **k: ran.append("run"))
+    assert golden_module.main(["--replay", "somewhere"]) == 2
+    assert ran == []

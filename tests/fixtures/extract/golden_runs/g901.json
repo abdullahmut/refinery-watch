@@ -1,0 +1,61 @@
+{
+  "status": "ok",
+  "model": "claude-haiku-5-5",
+  "tokens_in": 300000,
+  "tokens_out": 300,
+  "cost_usd": "0.000000",
+  "cost_estimated": false,
+  "output": {
+    "events": [
+      {
+        "refinery_id": "R9001",
+        "unit_code": "CDU",
+        "unit_label": "crude unit",
+        "event_type": "unplanned",
+        "capacity_affected_kbd": null,
+        "capacity_stated_in_text": false,
+        "start_date": "2026-09-03",
+        "expected_restart_date": null,
+        "cause": "fire",
+        "evidence": "Test Oil Co said the crude unit at its Testville refinery shut on Thursday after a fire.",
+        "source_kind": "company_statement"
+      },
+      {
+        "refinery_id": "R9001",
+        "unit_code": "VDU",
+        "unit_label": "vacuum unit",
+        "event_type": "unplanned",
+        "capacity_affected_kbd": null,
+        "capacity_stated_in_text": false,
+        "start_date": "2026-09-03",
+        "expected_restart_date": null,
+        "cause": "fire",
+        "evidence": "The vacuum unit downstream of it was also taken offline.",
+        "source_kind": "company_statement"
+      },
+      {
+        "refinery_id": "R9001",
+        "unit_code": "FCC",
+        "unit_label": "cat cracker",
+        "event_type": "unplanned",
+        "capacity_affected_kbd": null,
+        "capacity_stated_in_text": false,
+        "start_date": "2026-09-03",
+        "expected_restart_date": null,
+        "cause": "lack of feed",
+        "evidence": "The cat cracker was idled for lack of feed, the company said in a statement.",
+        "source_kind": "company_statement"
+      }
+    ],
+    "non_events": [],
+    "unmatched": [
+      "Nowhere Bay refinery"
+    ],
+    "needs_review": [
+      "restart date not given"
+    ]
+  },
+  "raw_output": "{\"events\": [{\"refinery_id\": \"R9001\", \"unit_code\": \"CDU\", \"unit_label\": \"crude unit\", \"event_type\": \"unplanned\", \"capacity_affected_kbd\": null, \"capacity_stated_in_text\": false, \"start_date\": \"2026-09-03\", \"expected_restart_date\": null, \"cause\": \"fire\", \"evidence\": \"Test Oil Co said the crude unit at its Testville refinery shut on Thursday after a fire.\", \"source_kind\": \"company_statement\"}, {\"refinery_id\": \"R9001\", \"unit_code\": \"VDU\", \"unit_label\": \"vacuum unit\", \"event_type\": \"unplanned\", \"capacity_affected_kbd\": null, \"capacity_stated_in_text\": false, \"start_date\": \"2026-09-03\", \"expected_restart_date\": null, \"cause\": \"fire\", \"evidence\": \"The vacuum unit downstream of it was also taken offline.\", \"source_kind\": \"company_statement\"}, {\"refinery_id\": \"R9001\", \"unit_code\": \"FCC\", \"unit_label\": \"cat cracker\", \"event_type\": \"unplanned\", \"capacity_affected_kbd\": null, \"capacity_stated_in_text\": false, \"start_date\": \"2026-09-03\", \"expected_restart_date\": null, \"cause\": \"lack of feed\", \"evidence\": \"The cat cracker was idled for lack of feed, the company said in a statement.\", \"source_kind\": \"company_statement\"}], \"non_events\": [], \"unmatched\": [\"Nowhere Bay refinery\"], \"needs_review\": [\"restart date not given\"]}",
+  "refusal_category": null,
+  "error": null
+}

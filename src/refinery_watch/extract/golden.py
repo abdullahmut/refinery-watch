@@ -4,19 +4,84 @@ Reports hold ids, codes, dates, numbers, scores, tokens and cost only: never a h
 evidence, cause or body text.
 """
 
+import argparse
 import json
-from collections.abc import Mapping, Sequence
+import logging
+import os
+import secrets
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime
-from decimal import Decimal
+from datetime import UTC, date, datetime, time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Final, Literal
+from urllib.parse import parse_qs, urlsplit
 
+import anthropic
+import httpx2
+import psycopg
+from anthropic.types import Message
+from psycopg import sql
+from psycopg.rows import DictRow, dict_row
+
+from refinery_watch.config import ConfigError, anthropic_api_key, refineries_csv_path
+from refinery_watch.db.connect import Conn
 from refinery_watch.db.events import NewEventRow, Written
-from refinery_watch.extract.prompt import PROMPT_VERSION
+from refinery_watch.db.migrate import upgrade
+from refinery_watch.db.migrations.params import check_identifier
+from refinery_watch.db.seed import load_refineries as seed_refineries
+from refinery_watch.db.seed import load_sources
+from refinery_watch.extract.matching import DEFAULT_LIMIT, RefineryMatcher
+from refinery_watch.extract.pipeline import DocumentResult, extract_document, pending_documents
+from refinery_watch.extract.prefilter import build_term_matcher
+from refinery_watch.extract.prompt import (
+    PROMPT_VERSION,
+    DocumentText,
+    build_request,
+    document_text,
+)
+from refinery_watch.extract.reference import SourceRef, load_refineries
 from refinery_watch.extract.resolve import Corroborated, KeptRefused, Resolution, Revised
 from refinery_watch.extract.schema import ExtractedEvent
-from refinery_watch.llm.pricing import EXTRACT_MODEL, GOLDEN_HARD_CAP_USD
+from refinery_watch.llm.client import (
+    CallOutcome,
+    CappedClient,
+    CapReached,
+    LlmRequest,
+    MessagesAPI,
+    anthropic_api,
+    request_bytes,
+)
+from refinery_watch.llm.pricing import (
+    EXTRACT_MAX_TOKENS,
+    EXTRACT_MODEL,
+    EXTRACT_TIMEOUT_S,
+    GOLDEN_HARD_CAP_USD,
+    PRICES,
+    ZERO_PRICES,
+    ModelPrice,
+    estimate_usd,
+    price_for,
+)
+from refinery_watch.objects import KEY_PREFIX, ObjectStoreError
+from refinery_watch.sources.store import (
+    NewDocument,
+    RunOutcome,
+    Stored,
+    finish_run,
+    flag_thin_page,
+    start_run,
+    store_document,
+)
+from refinery_watch.sources.text import (
+    PageText,
+    content_sha256,
+    decode_html,
+    decode_html_with_codec,
+    is_thin,
+    page_text,
+)
 
 Stage = Literal["extracted", "written"]
 Field = Literal["unit_code", "event_type", "capacity_affected_kbd", "start_date"]
@@ -63,6 +128,7 @@ class GoldArticle:
     published: date
     headline: str
     expected_events: tuple[GoldEvent, ...]
+    url: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +279,7 @@ def parse_golden(data: Mapping[str, Any]) -> GoldenSet:
                 published=date.fromisoformat(str(raw["published"])),
                 headline=str(raw.get("headline") or ""),
                 expected_events=events,
+                url=str(raw.get("url") or ""),
             )
         )
     return GoldenSet(tuple(articles))
@@ -577,3 +644,607 @@ def render_json(report: GoldenReport) -> str:
     for name in ("fields_extracted", "fields_written"):
         data[name] = [_scores(s) for s in getattr(report, name)]
     return json.dumps(data, default=_jsonable, indent=2) + "\n"
+
+
+# --- The runner: a throwaway schema, the production write and extraction path, then a score.
+
+GOLDEN_CANDIDATE_LINE_BYTES: Final = 1000
+GOLDEN_APP_ROLE: Final = "refinery_test_app"
+DEFAULT_DATABASE_URL: Final = (
+    "postgresql://refinery_test_owner:refinery_test_owner@127.0.0.1:5432/refinery_watch_test"
+)
+LOOPBACK_HOSTS: Final = frozenset({"127.0.0.1", "localhost", "::1"})
+REDIRECT_PARAMS: Final = frozenset({"host", "hostaddr", "service"})
+RUNS_DIR: Final = Path("docs/specs/golden-runs")
+RESULTS_DIR: Final = Path("docs/specs/golden-results")
+SOURCES_CSV: Final = Path(__file__).resolve().parents[3] / "data" / "sources.csv"
+PUBLISHED_HOUR: Final = 12
+KNOWN_LABEL_CONFLICTS: Final = (
+    "g003 labels a whole-plant stop CDU where the prompt says UTIL",
+    "g004 row 2 and g010 expect review under the replaced 90-day rule",
+    "g010 RHU is not in R0005 major_units",
+    "g008 gives 380 against a 395 nameplate",
+)
+NOT_RUN_CAP: Final = "not run (cap)"
+GOLDEN_JOB: Final = "golden_score"
+
+log = logging.getLogger(__name__)
+
+
+class MaxUsdRefused(ValueError):  # noqa: N818
+    """--max-usd is above GOLDEN_HARD_CAP_USD, at or below zero, or not a finite decimal."""
+
+
+class GoldenRefused(RuntimeError):  # noqa: N818
+    """The run was refused before any database or API access. exit_code says how."""
+
+    def __init__(self, message: str, exit_code: int) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
+def parse_max_usd(text: str | None) -> Decimal:
+    """None gives GOLDEN_HARD_CAP_USD. Nothing can raise the ceiling."""
+    if text is None:
+        return GOLDEN_HARD_CAP_USD
+    refused = MaxUsdRefused(
+        f"--max-usd must be a decimal above 0 and at most {GOLDEN_HARD_CAP_USD} USD"
+    )
+    try:
+        value = Decimal(text.strip())
+    except InvalidOperation:
+        raise refused from None
+    if not value.is_finite() or not Decimal(0) < value <= GOLDEN_HARD_CAP_USD:
+        raise refused
+    return value
+
+
+def require_loopback(url: str) -> None:
+    """Refuses any database URL that could reach past this machine."""
+    parts = urlsplit(url)
+    try:
+        host = parts.hostname
+    except ValueError:
+        host = None
+    if "," in parts.netloc or host not in LOOPBACK_HOSTS:
+        raise GoldenRefused("GOLDEN_DATABASE_URL must name a loopback host", 2)
+    if REDIRECT_PARAMS & set(parse_qs(parts.query)):
+        raise GoldenRefused("GOLDEN_DATABASE_URL must not redirect the host in its query", 2)
+
+
+class MemoryStore:
+    """A dict-backed RawStore and RawReader, so nothing reaches the object store."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    def put(self, key: str, data: bytes, content_type: str) -> None:
+        if not key.startswith(KEY_PREFIX):
+            raise ValueError(f"object key must start with {KEY_PREFIX}")
+        self.objects[key] = data
+
+    def get(self, key: str) -> bytes:
+        if key not in self.objects:
+            raise ObjectStoreError(key, "NoSuchKey")
+        return self.objects[key]
+
+
+def _fixture(fixtures_dir: Path, article: GoldArticle) -> Path:
+    return fixtures_dir / f"{article.id}.html"
+
+
+def _page(path: Path) -> PageText:
+    return page_text(decode_html(path.read_bytes(), None))
+
+
+def _estimate_doc(article: GoldArticle, page: PageText) -> DocumentText:
+    source = SourceRef(article.source_id, article.source_id, 1)
+    return document_text(0, source, article.headline, page.text, article.published)
+
+
+def _bound(doc: DocumentText) -> int:
+    return request_bytes(build_request(doc, [])) + DEFAULT_LIMIT * GOLDEN_CANDIDATE_LINE_BYTES
+
+
+def pre_run_estimate(docs: Sequence[DocumentText], prices: Mapping[str, ModelPrice]) -> Decimal:
+    """A pessimistic bound for every call, with a fixed allowance for the candidate lines."""
+    price = price_for(EXTRACT_MODEL, prices)
+    return sum((estimate_usd(_bound(doc), EXTRACT_MAX_TOKENS, price) for doc in docs), Decimal(0))
+
+
+def outcome_json(outcome: CallOutcome) -> dict[str, object]:
+    return {
+        "status": outcome.status,
+        "model": outcome.model,
+        "tokens_in": outcome.tokens_in,
+        "tokens_out": outcome.tokens_out,
+        "cost_usd": str(outcome.cost_usd),
+        "cost_estimated": outcome.cost_estimated,
+        "output": outcome.output.model_dump(mode="json") if outcome.output else None,
+        "raw_output": outcome.raw_output,
+        "refusal_category": outcome.refusal_category,
+        "error": outcome.error,
+    }
+
+
+class ReplayAPI:
+    """Serves saved CallOutcome files as API responses, with their saved usage."""
+
+    def __init__(self, replay_dir: Path) -> None:
+        self.replay_dir = replay_dir
+        self.article: str | None = None
+
+    def path(self, article: str) -> Path:
+        return self.replay_dir / f"{article}.json"
+
+    def create(self, **kwargs: object) -> Message:
+        if self.article is None:
+            raise RuntimeError("no golden article is being replayed")
+        saved: dict[str, Any] = json.loads(self.path(self.article).read_text(encoding="utf-8"))
+        status = saved["status"]
+        request = httpx2.Request("POST", "http://127.0.0.1:9/v1/messages")
+        if status == "api_error":
+            raise anthropic.InternalServerError(
+                "replayed api error", response=httpx2.Response(500, request=request), body=None
+            )
+        if status == "timeout":
+            raise anthropic.APITimeoutError(request=request)
+        text = saved.get("raw_output")
+        stop = {"refused": "refusal", "truncated": "max_tokens"}.get(status, "end_turn")
+        details = None
+        if stop == "refusal":
+            details = {"type": "refusal", "category": saved.get("refusal_category")}
+        return Message.model_validate(
+            {
+                "id": f"replay_{self.article}",
+                "type": "message",
+                "role": "assistant",
+                "model": saved.get("model") or EXTRACT_MODEL,
+                "stop_reason": stop,
+                "stop_details": details,
+                "usage": {
+                    "input_tokens": int(saved.get("tokens_in") or 0),
+                    "output_tokens": int(saved.get("tokens_out") or 0),
+                },
+                "content": [] if text is None else [{"type": "text", "text": text}],
+            }
+        )
+
+
+class GoldenClient(CappedClient):
+    """The capped client, which also saves each outcome and checks the estimate allowance."""
+
+    def __init__(
+        self,
+        api: MessagesAPI,
+        *,
+        cap_usd: Decimal,
+        eval_run_id: int,
+        prices: Mapping[str, ModelPrice],
+        save_dir: Path | None,
+    ) -> None:
+        super().__init__(api, cap_usd=cap_usd, cap_tz="UTC", eval_run_id=eval_run_id, prices=prices)
+        self.save_dir = save_dir
+        self.article: str | None = None
+        self.bound: int | None = None
+
+    def call(
+        self, conn: Conn, request: LlmRequest, record: Callable[[CallOutcome], None]
+    ) -> CallOutcome:
+        if self.bound is not None and request_bytes(request) > self.bound:
+            log.warning("article %s request is over its estimate allowance", self.article)
+
+        def record_and_save(outcome: CallOutcome) -> None:
+            record(outcome)
+            if self.save_dir is not None and self.article is not None:
+                self.save_dir.mkdir(parents=True, exist_ok=True)
+                path = self.save_dir / f"{self.article}.json"
+                path.write_text(json.dumps(outcome_json(outcome), indent=2), encoding="utf-8")
+
+        return super().call(conn, request, record_and_save)
+
+
+def _admin(url: str) -> psycopg.Connection[DictRow]:
+    return psycopg.connect(url, autocommit=True, row_factory=dict_row)
+
+
+def _open(url: str, schema: str) -> Conn:
+    return psycopg.connect(
+        url,
+        row_factory=dict_row,
+        autocommit=False,
+        application_name="refinery-watch-golden",
+        options=f"-c search_path={schema}",
+    )
+
+
+@dataclass(slots=True)
+class _Stored:
+    article: GoldArticle
+    raw_document_id: int | None
+    status: str
+    bound: int
+
+
+def _store_articles(
+    conn: Conn, store: MemoryStore, golden: GoldenSet, fixtures_dir: Path
+) -> list[_Stored]:
+    """Stores each article in publication order through the adapters' write path."""
+    matcher = build_term_matcher(load_refineries(conn))
+    conn.commit()
+    run_id = start_run(conn, "golden_store", interval_min=0)
+    if run_id is None:
+        raise RuntimeError("a golden store run is already going in this schema")
+    stored: list[_Stored] = []
+    for article in sorted(golden.articles, key=lambda a: (a.published, a.id)):
+        path = _fixture(fixtures_dir, article)
+        if not path.is_file():
+            stored.append(_Stored(article, None, "fixture missing", 0))
+            continue
+        original = path.read_bytes()
+        text, codec = decode_html_with_codec(original, None)
+        page = page_text(text)
+        at = datetime.combine(article.published, time(PUBLISHED_HOUR), tzinfo=UTC)
+        headline = article.headline or page.title or ""
+        result = store_document(
+            conn,
+            store,
+            run_id,
+            NewDocument(
+                source_id=article.source_id,
+                url=article.url or f"https://golden.invalid/{article.id}",
+                original=original,
+                ext="html",
+                content_type="text/html",
+                content_sha256=content_sha256(page.title, page.text),
+                headline=headline,
+                body_chars=len(page.text),
+                fetched_at=at,
+                published=None,
+                prefilter_terms=tuple(matcher(headline + "\n" + page.text)),
+                charset=codec,
+            ),
+        )
+        bound = _bound(_estimate_doc(article, page))
+        if not isinstance(result, Stored):
+            stored.append(_Stored(article, None, "duplicate content", bound))
+            continue
+        status = "scored"
+        if is_thin(page):
+            flag_thin_page(
+                conn, result.raw_document_id, article.url, len(page.text), page.image_count
+            )
+            status = "thin_page"
+        elif not matcher(headline + "\n" + page.text):
+            status = "prefilter_rejected"
+        stored.append(_Stored(article, result.raw_document_id, status, bound))
+    finish_run(conn, run_id, RunOutcome("ok", len(golden.articles), len(stored), None))
+    return stored
+
+
+def _predicted(result: DocumentResult) -> list[PredictedEvent]:
+    return [PredictedEvent(e.event, e.row, e.resolution) for e in result.events]
+
+
+@dataclass(slots=True)
+class _Extracted:
+    predicted: dict[str, list[PredictedEvent]]
+    stopped_by_cap: bool
+
+
+def _extract_all(
+    conn: Conn,
+    client: GoldenClient,
+    replay: ReplayAPI | None,
+    store: MemoryStore,
+    stored: Sequence[_Stored],
+    statuses: dict[str, str],
+    run_id: int,
+) -> _Extracted:
+    refs = load_refineries(conn)
+    by_id = {r.id: r for r in refs}
+    matcher = RefineryMatcher(refs)
+    conn.commit()
+    pending = set(pending_documents(conn, PROMPT_VERSION, len(stored) + 1))
+    conn.commit()
+    predicted: dict[str, list[PredictedEvent]] = {}
+    capped = False
+    ok = 0
+    for item in stored:
+        article = item.article.id
+        statuses[article] = item.status
+        if item.raw_document_id is None or item.raw_document_id not in pending:
+            continue
+        if capped:
+            statuses[article] = NOT_RUN_CAP
+            continue
+        if replay is not None:
+            if not replay.path(article).is_file():
+                statuses[article] = "no saved outcome"
+                continue
+            replay.article = article
+        client.article = article
+        client.bound = item.bound
+        try:
+            result = extract_document(
+                conn, client, store, matcher, by_id, item.raw_document_id, run_id
+            )
+        except CapReached:
+            capped = True
+            statuses[article] = NOT_RUN_CAP
+            continue
+        ok += result.extraction_ok
+        predicted[article] = _predicted(result)
+    note = "cap_reached" if capped else None
+    finish_run(conn, run_id, RunOutcome("ok", len(pending), ok, note))
+    return _Extracted(predicted, capped)
+
+
+def _spend(conn: Conn, run_id: int) -> tuple[int, int, Decimal]:
+    row = conn.execute(
+        "SELECT coalesce(sum(tokens_in), 0) AS i, coalesce(sum(tokens_out), 0) AS o,"
+        " coalesce(sum(cost_usd), 0) AS c FROM extraction"
+        " WHERE run_kind = 'eval' AND job_run_id = %s",
+        (run_id,),
+    ).fetchone()
+    conn.commit()
+    if row is None:
+        return 0, 0, Decimal(0)
+    return int(row["i"]), int(row["o"]), Decimal(row["c"])
+
+
+def _write_reports(report: GoldenReport, out_dir: Path) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"{report.run_at:%Y%m%dT%H%M%SZ}-{report.prompt_version}"
+    markdown = out_dir / f"{stem}.md"
+    markdown.write_text(render_markdown(report), encoding="utf-8")
+    (out_dir / f"{stem}.json").write_text(render_json(report), encoding="utf-8")
+    return markdown
+
+
+def _identifier(value: str, label: str) -> sql.Identifier:
+    return sql.Identifier(check_identifier(value, label))
+
+
+def log_table_exists(database_url: str, log_schema: str) -> bool:
+    with _admin(database_url) as admin:
+        row = admin.execute(
+            "SELECT to_regclass(%s) IS NOT NULL AS found",
+            (f"{check_identifier(log_schema, 'log_schema')}.golden_run",),
+        ).fetchone()
+    return bool(row and row["found"])
+
+
+def write_golden_run(
+    conn: Conn,
+    log_schema: str,
+    run_schema: str,
+    job_run_id: int,
+    *,
+    run_name: str,
+    mode: Literal["live", "replay"],
+    max_usd: Decimal,
+    stopped_by_cap: bool,
+) -> int:
+    """One summary row of the run's eval extraction rows, in the log schema. Commits."""
+    statement = sql.SQL(
+        "INSERT INTO {log}.golden_run (run_name, mode, model, prompt_version, calls, tokens_in,"
+        " tokens_out, cost_usd, max_usd, stopped_by_cap)"
+        " SELECT %s, %s, %s, %s, count(*), coalesce(sum(tokens_in), 0),"
+        " coalesce(sum(tokens_out), 0), coalesce(sum(cost_usd), 0), %s, %s"
+        " FROM {run}.extraction WHERE run_kind = 'eval' AND job_run_id = %s RETURNING id"
+    ).format(log=_identifier(log_schema, "log_schema"), run=_identifier(run_schema, "run_schema"))
+    row = conn.execute(
+        statement,
+        (run_name, mode, EXTRACT_MODEL, PROMPT_VERSION, max_usd, stopped_by_cap, job_run_id),
+    ).fetchone()
+    conn.commit()
+    if row is None:
+        raise RuntimeError("golden_run insert returned no row")
+    return int(row["id"])
+
+
+def run_golden(
+    database_url: str,
+    golden_path: Path,
+    fixtures_dir: Path,
+    *,
+    live: bool,
+    replay_dir: Path | None,
+    max_usd: Decimal,
+    out_dir: Path,
+    prices: Mapping[str, ModelPrice] | None = None,
+    log_schema: str = "public",
+    keep: bool = False,
+    api: MessagesAPI | None = None,
+) -> GoldenReport:
+    """One scored run. Refusals raise GoldenRefused before the throwaway schema exists.
+
+    prices None means PRICES when live and ZERO_PRICES in replay. api None means the SDK in
+    live mode. The cap is max_usd, held per run, apart from the daily production cap.
+    """
+    require_loopback(database_url)
+    if live == (replay_dir is not None):
+        raise GoldenRefused("give exactly one of --live and --replay", 2)
+    golden = load_golden(golden_path)
+    missing = [a.id for a in golden.articles if not _fixture(fixtures_dir, a).is_file()]
+    if live and missing:
+        raise GoldenRefused(f"fixtures missing: {', '.join(missing)}", 2)
+    table = prices if prices is not None else (PRICES if live else ZERO_PRICES)
+    cap_usd = max_usd
+    print(f"max_usd={max_usd} cap_usd={cap_usd}")  # noqa: T201
+    docs = [
+        _estimate_doc(a, _page(_fixture(fixtures_dir, a)))
+        for a in golden.articles
+        if a.id not in missing
+    ]
+    estimate = pre_run_estimate(docs, table)
+    print(f"pessimistic estimate for {len(docs)} calls: {estimate} USD")  # noqa: T201
+    if estimate > cap_usd:
+        raise GoldenRefused(f"estimate {estimate} USD is over cap_usd {cap_usd} USD", 1)
+    if not log_table_exists(database_url, log_schema):
+        raise GoldenRefused(
+            f"{log_schema}.golden_run is missing: migrate the local database to head", 1
+        )
+    run_at = datetime.now(UTC)
+    mode: Literal["live", "replay"] = "live" if live else "replay"
+    run_name = f"{run_at:%Y%m%dT%H%M%SZ}-{mode}-{secrets.token_hex(4)}"
+    replay = ReplayAPI(replay_dir) if replay_dir is not None else None
+    sdk: MessagesAPI
+    if replay is not None:
+        sdk = replay
+    else:
+        sdk = api or anthropic_api(anthropic_api_key(), EXTRACT_TIMEOUT_S)
+    save_dir = RUNS_DIR / f"{run_at:%Y%m%dT%H%M%SZ}" if live else None
+    schema = f"rw_golden_{secrets.token_hex(4)}"
+    with _admin(database_url) as admin:
+        admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    run_id: int | None = None
+    stopped = False
+    try:
+        upgrade(database_url, app_role=GOLDEN_APP_ROLE, schema=schema)
+        conn = _open(database_url, schema)
+        try:
+            load_sources(conn, SOURCES_CSV)
+            seed_refineries(conn, refineries_csv_path())
+            conn.commit()
+            store = MemoryStore()
+            stored = _store_articles(conn, store, golden, fixtures_dir)
+            run_id = start_run(conn, GOLDEN_JOB, interval_min=0)
+            if run_id is None:
+                raise RuntimeError("a golden run is already going in this schema")
+            client = GoldenClient(
+                sdk,
+                cap_usd=cap_usd,
+                eval_run_id=run_id,
+                prices=table,
+                save_dir=save_dir,
+            )
+            statuses: dict[str, str] = {}
+            extracted = _extract_all(conn, client, replay, store, stored, statuses, run_id)
+            stopped = extracted.stopped_by_cap
+            tokens_in, tokens_out, cost = _spend(conn, run_id)
+        finally:
+            conn.close()
+    finally:
+        _log_and_drop(
+            database_url,
+            log_schema,
+            schema,
+            run_id,
+            run_name=run_name,
+            mode=mode,
+            max_usd=max_usd,
+            stopped_by_cap=stopped,
+            keep=keep,
+        )
+    report = score(
+        golden,
+        extracted.predicted,
+        facts=RunFacts(
+            run_at=run_at,
+            statuses=statuses,
+            label_conflicts=KNOWN_LABEL_CONFLICTS,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            cost_usd=cost,
+            max_usd=max_usd,
+            cap_usd=cap_usd,
+        ),
+    )
+    _write_reports(report, out_dir)
+    return report
+
+
+def _log_and_drop(
+    database_url: str,
+    log_schema: str,
+    schema: str,
+    run_id: int | None,
+    *,
+    run_name: str,
+    mode: Literal["live", "replay"],
+    max_usd: Decimal,
+    stopped_by_cap: bool,
+    keep: bool,
+) -> None:
+    """Writes the summary row, then drops the schema. A failed write keeps the schema."""
+    try:
+        if run_id is not None:
+            with _open(database_url, schema) as conn:
+                write_golden_run(
+                    conn,
+                    log_schema,
+                    schema,
+                    run_id,
+                    run_name=run_name,
+                    mode=mode,
+                    max_usd=max_usd,
+                    stopped_by_cap=stopped_by_cap,
+                )
+    except Exception as exc:
+        print(f"golden_run not written; schema {schema} kept")  # noqa: T201
+        message = f"golden_run not written ({type(exc).__name__}); kept {schema}"
+        raise GoldenRefused(message, 1) from None
+    if not keep:
+        with _admin(database_url) as admin:
+            admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def _setting(name: str) -> str:
+    return os.environ.get(name, "")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """python -m refinery_watch.extract.golden --live --yes | --replay DIR [--max-usd USD]"""
+    parser = argparse.ArgumentParser(prog="python -m refinery_watch.extract.golden")
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--yes", action="store_true")
+    parser.add_argument("--replay", type=Path)
+    parser.add_argument("--max-usd")
+    parser.add_argument("--keep", action="store_true")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+    try:
+        max_usd = parse_max_usd(args.max_usd)
+    except MaxUsdRefused as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+    if args.live == (args.replay is not None):
+        sys.stderr.write("give exactly one of --live and --replay\n")
+        return 2
+    if args.live and not args.yes:
+        sys.stderr.write("live mode spends money: add --yes\n")
+        return 2
+    golden_path = _setting("GOLDEN_PATH")
+    fixtures_dir = _setting("GOLDEN_FIXTURES_DIR")
+    if not golden_path or not fixtures_dir:
+        sys.stderr.write("GOLDEN_PATH and GOLDEN_FIXTURES_DIR must be set\n")
+        return 2
+    url = _setting("GOLDEN_DATABASE_URL") or DEFAULT_DATABASE_URL
+    try:
+        require_loopback(url)
+        report = run_golden(
+            url,
+            Path(golden_path),
+            Path(fixtures_dir),
+            live=args.live,
+            replay_dir=args.replay,
+            max_usd=max_usd,
+            out_dir=RESULTS_DIR,
+            keep=args.keep,
+        )
+    except GoldenRefused as exc:
+        sys.stderr.write(f"{exc}\n")
+        return exc.exit_code
+    except ConfigError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+    sys.stdout.write(render_markdown(report))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

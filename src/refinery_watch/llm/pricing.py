@@ -59,6 +59,16 @@ PRICES: Final[Mapping[str, ModelPrice]] = {
         cache_write_5m_multiplier=Decimal("1.25"),
     ),
 }
+ZERO_PRICES: Final[Mapping[str, ModelPrice]] = {
+    model: ModelPrice(
+        standard=RateCard(Decimal(0), Decimal(0)),
+        long_prompt=None,
+        long_prompt_threshold=price.long_prompt_threshold,
+        cache_read_multiplier=Decimal(0),
+        cache_write_5m_multiplier=Decimal(0),
+    )
+    for model, price in PRICES.items()
+}
 PRICES_CHECKED_ON: Final = date(2026, 11, 15)
 HARD_CAP_USD: Final = Decimal("1.50")
 GOLDEN_HARD_CAP_USD: Final = Decimal("2.00")

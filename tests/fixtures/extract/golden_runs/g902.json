@@ -1,0 +1,22 @@
+{
+  "status": "ok",
+  "model": "claude-haiku-5-5",
+  "tokens_in": 300000,
+  "tokens_out": 300,
+  "cost_usd": "0.000000",
+  "cost_estimated": false,
+  "output": {
+    "events": [],
+    "non_events": [
+      {
+        "what": "price move",
+        "why": "rule 6: no throughput effect"
+      }
+    ],
+    "unmatched": [],
+    "needs_review": []
+  },
+  "raw_output": "{\"events\": [], \"non_events\": [{\"what\": \"price move\", \"why\": \"rule 6: no throughput effect\"}], \"unmatched\": [], \"needs_review\": []}",
+  "refusal_category": null,
+  "error": null
+}

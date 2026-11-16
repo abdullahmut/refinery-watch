@@ -854,3 +854,14 @@ def test_whitespace_evidence_goes_to_review_with_no_source(conn: Conn) -> None:
     job.extract(doc)
     assert "evidence_not_verbatim" in [r for r, _ in job.reviews()]
     assert job.scalar("SELECT count(*) FROM event_source WHERE btrim(evidence) = ''") == 0
+
+
+def test_an_eval_client_on_another_run_is_refused(conn: Conn) -> None:
+    job = Job(conn, answer("fire_again.json"))
+    job.client = CappedClient(
+        job.api, cap_usd=Decimal("2.00"), cap_tz="UTC", eval_run_id=job.run_id + 1
+    )
+    doc = store_article(conn, job.store, "testville_fire_again.html")
+    with pytest.raises(ValueError, match="own job run"):
+        job.extract(doc)
+    assert job.api.calls == []

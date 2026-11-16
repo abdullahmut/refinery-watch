@@ -493,3 +493,9 @@ def test_nul_is_stripped_from_the_text_and_the_object() -> None:
     assert outcome.raw_output is not None
     assert nul not in outcome.raw_output
     assert outcome.output == Pair(a=1, b="x")
+
+
+def test_the_client_exposes_its_eval_run_id() -> None:
+    assert CappedClient(FakeMessagesAPI(), cap_usd=CAP, cap_tz="UTC").eval_run_id is None
+    eval_client = CappedClient(FakeMessagesAPI(), cap_usd=CAP, cap_tz="UTC", eval_run_id=4)
+    assert eval_client.eval_run_id == 4

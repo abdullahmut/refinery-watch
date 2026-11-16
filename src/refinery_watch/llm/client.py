@@ -147,6 +147,10 @@ class CappedClient:
         self._timeout_s = timeout_s
 
     @property
+    def eval_run_id(self) -> int | None:
+        return self._eval_run_id
+
+    @property
     def run_kind(self) -> RunKind:
         return "eval" if self._eval_run_id is not None else "production"
 

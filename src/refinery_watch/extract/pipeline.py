@@ -381,8 +381,11 @@ def extract_document(
 ) -> DocumentResult:
     """One document. The object store read and the model call come before any write.
 
-    CapReached propagates with nothing sent and nothing recorded.
+    CapReached propagates with nothing sent and nothing recorded. An eval client must carry
+    this job_run_id, or its per-run cap would sum the wrong rows.
     """
+    if client.eval_run_id is not None and client.eval_run_id != job_run_id:
+        raise ValueError("an eval client must record under its own job run")
     result = DocumentResult()
     doc = _load(conn, store, raw_document_id, result)
     if doc is None:

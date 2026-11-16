@@ -132,7 +132,7 @@ def load_document_text(conn: Conn, store: RawReader, raw_document_id: int) -> Do
     The hash is checked over the page title, as the adapters take it, never the stored headline.
     """
     row = conn.execute(
-        "SELECT source_id, object_key, content_sha256, headline, publication_date"
+        "SELECT source_id, object_key, content_sha256, headline, publication_date, charset"
         " FROM raw_document WHERE id = %s",
         (raw_document_id,),
     ).fetchone()
@@ -142,7 +142,7 @@ def load_document_text(conn: Conn, store: RawReader, raw_document_id: int) -> Do
     source = load_source(conn, row["source_id"])
     conn.commit()
     data = store.get(row["object_key"])
-    page = page_text(decode_html(data, None))
+    page = page_text(decode_html(data, row["charset"]))
     if content_sha256(page.title, page.text) != row["content_sha256"]:
         raise HashMismatch(f"raw_document {raw_document_id} text does not match its hash")
     headline = row["headline"] or page.title or ""

@@ -58,10 +58,12 @@ def store_article(
     headline: str | None = "Feed title for the item",
     sha: str | None = None,
     fetched_at: datetime = FETCHED,
+    header_charset: str = "utf-8",
+    charset: str | None = None,
 ) -> int:
     """Stores a fixture page the way hp_rss.run does. Returns the raw_document id."""
     original = (FIXTURES / name).read_bytes()
-    page = page_text(decode_html(original, "utf-8"))
+    page = page_text(decode_html(original, header_charset))
     matcher = build_term_matcher(load_refineries(conn))
     run_id = start_run(conn, "fetch_hp_news", interval_min=0)
     assert run_id is not None
@@ -81,6 +83,7 @@ def store_article(
             fetched_at=fetched_at,
             published=None,
             prefilter_terms=tuple(matcher((headline or page.title or "") + "\n" + page.text)),
+            charset=charset,
         ),
     )
     conn.execute(
@@ -194,6 +197,22 @@ def test_load_document_text_falls_back_to_the_page_title(conn: Conn) -> None:
     doc = store_article(conn, store, "testville_restart.html", headline=None)
     text = load_document_text(conn, store, doc)
     assert text.headline == "Testville crude unit restarted | Invented Wire"
+
+
+def test_a_stored_charset_decodes_the_page_as_it_was_fetched(conn: Conn) -> None:
+    store = FakeStore()
+    doc = store_article(
+        conn, store, "header_cp1252.html", header_charset="windows-1252", charset="cp1252"
+    )
+    text = load_document_text(conn, store, doc)
+    assert "Test Oil Co" + chr(0x2019) + "s crude unit" in text.body
+
+
+def test_the_same_bytes_with_no_stored_charset_still_fail_the_hash(conn: Conn) -> None:
+    store = FakeStore()
+    doc = store_article(conn, store, "header_cp1252.html", header_charset="windows-1252")
+    with pytest.raises(HashMismatch):
+        load_document_text(conn, store, doc)
 
 
 def test_load_document_text_refuses_a_hash_mismatch(conn: Conn) -> None:

@@ -26,8 +26,9 @@ model class. The client reads the text block and validates it against the same c
 `messages.parse` was the first choice, but in the pinned SDK it raises on a reply that does not
 validate or was cut off, and the call's token usage is lost with it. A call whose cost cannot be
 recorded breaks the spend cap (record 020). Every object in the generated schema lists all its
-fields as required and allows no extra properties. The prompt describes what each field means and does not repeat the
-schema. A reply that fails validation goes to review, never to `outage_event`.
+fields as required and allows no extra properties. The prompt describes what each field means
+and does not repeat the schema. A reply that fails validation goes to review, never to
+`outage_event`.
 
 No temperature or other sampling setting is sent. The API rejects them. Steady output comes from
 the prompt, the schema and low effort.

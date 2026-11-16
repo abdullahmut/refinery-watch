@@ -8,6 +8,9 @@ field as well as per event.
 Amended: 2026-11-16. The owner decided that the 2.00 USD run cap is separate from the daily cap,
 that eval spend is logged tagged as eval, and set the final field tolerances.
 
+Amended: 2026-11-16, after review. Reports and saved responses go to a folder outside the
+repository, never under `docs/specs`.
+
 ## Context
 
 Precision and recall against the 12-article golden set are the measure of the extractor. Real
@@ -31,8 +34,10 @@ The third. `make golden-score` is an operator command. It refuses any database h
 loopback, creates a fresh schema, migrates it, loads the reference data, runs every golden article
 through the same pre-filter, client, validation, matching and write path as production, scores the
 result, and drops the schema. Live mode needs the API key in the shell and an explicit `--yes`.
-Responses are saved outside the committed tree. `--replay` re-scores them with no API call, for
-changes to matching or validation.
+Reports and saved responses go to `GOLDEN_OUT_DIR`, by default a `runs` folder beside the golden
+file, with `results/` and `saved/` under it. The runner refuses a folder inside the repository,
+because saved responses quote publisher text. `--replay` re-scores saved responses with no API
+call, for changes to matching or validation.
 
 Spend has a hard limit of 2.00 USD per run. `--max-usd` defaults to 2.00. A value above 2.00, at
 or below zero, or not a number is refused before anything else runs, and nothing can raise it.
@@ -59,6 +64,7 @@ same 10 percent that makes a rate change an event. Capacity basis and expected r
 not on the owner's list and are no longer scored. Precision is correct values over all predicted
 rows that give a value. Recall is correct values over all golden rows that have one. So a missed
 event counts against every field it holds.
+
 Exact matches, null pairs and accuracy on found events are reported beside them. Confidence is
 reported as agreement only.
 

@@ -2,7 +2,7 @@
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := test
-.PHONY: up down test test-integration lint tf-check deploy backup restore
+.PHONY: up down test test-integration lint tf-check golden-score deploy backup restore
 
 test:
 	uv run --locked pytest -m "not integration" --cov --cov-report=term-missing --cov-fail-under=0
@@ -14,6 +14,9 @@ lint:
 	uv run --locked ruff check .
 	uv run --locked ruff format --check .
 	uv run --locked mypy
+
+golden-score:
+	uv run --locked python -m refinery_watch.extract.golden $(ARGS)
 
 tf-check:
 	terraform -chdir=infra/terraform fmt -check -recursive -diff

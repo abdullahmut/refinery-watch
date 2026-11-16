@@ -206,3 +206,65 @@ def test_app_role_can_write_ingest_rows(app_db: Conn) -> None:
     app_db.execute("UPDATE job_run SET status = 'ok', finished_at = now() WHERE job = 'fetch'")
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         app_db.execute("DELETE FROM job_run")
+
+
+def test_extraction_run_kind_defaults_to_production(db: Conn) -> None:
+    doc = add_document(db, "d" * 64)
+    first = add_extraction(db, doc)
+    row = db.execute("SELECT run_kind FROM extraction WHERE id = %s", (first,)).fetchone()
+    assert row == {"run_kind": "production"}
+    db.execute(
+        "INSERT INTO extraction (raw_document_id, model, prompt_version, tokens_in, tokens_out,"
+        " cost_usd, status, error, run_kind)"
+        " VALUES (%s, 'm', 'extract_v1', 1, 1, 0, 'api_error', 'x', 'eval')",
+        (doc,),
+    )
+
+
+@pytest.mark.parametrize("kind", ["other", None])
+def test_extraction_run_kind_refuses_other_values(db: Conn, kind: str | None) -> None:
+    doc = add_document(db, "e" * 64)
+    with pytest.raises(psycopg.errors.IntegrityError), db.transaction():
+        db.execute(
+            "INSERT INTO extraction (raw_document_id, model, prompt_version, tokens_in,"
+            " tokens_out, cost_usd, status, error, run_kind)"
+            " VALUES (%s, 'm', 'extract_v1', 1, 1, 0, 'api_error', 'x', %s)",
+            (doc, kind),
+        )
+
+
+def test_raw_document_charset_is_nullable_with_no_default(db: Conn, session_schema: str) -> None:
+    row = db.execute(
+        "SELECT is_nullable, column_default FROM information_schema.columns"
+        " WHERE table_schema = %s AND table_name = 'raw_document' AND column_name = 'charset'",
+        (session_schema,),
+    ).fetchone()
+    assert row == {"is_nullable": "YES", "column_default": None}
+    doc = add_document(db, "f" * 64)
+    found = db.execute("SELECT charset FROM raw_document WHERE id = %s", (doc,)).fetchone()
+    assert found == {"charset": None}
+
+
+@pytest.mark.parametrize(("charset", "ok"), [("cp1252", True), ("UTF 8", False), ("a" * 41, False)])
+def test_raw_document_charset_check(db: Conn, charset: str, ok: bool) -> None:
+    sql = (
+        "INSERT INTO raw_document (source_id, url, content_sha256, object_key, body_chars,"
+        " prefilter_passed, prefilter_terms, charset)"
+        " VALUES ('fixture_src', 'https://example.test/c', %s, 'raw/fixture_src/c.html', 1,"
+        " false, '{}', %s)"
+    )
+    if ok:
+        db.execute(sql, ("1" * 64, charset))
+        return
+    with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
+        db.execute(sql, ("1" * 64, charset))
+
+
+def test_app_role_can_store_a_charset(app_db: Conn) -> None:
+    app_db.execute(
+        "INSERT INTO raw_document (source_id, url, content_sha256, object_key, body_chars,"
+        " prefilter_passed, prefilter_terms, charset)"
+        " VALUES ('fixture_src', 'https://example.test/d', %s, 'raw/fixture_src/d.html', 1,"
+        " false, '{}', 'iso8859-1')",
+        ("2" * 64,),
+    )

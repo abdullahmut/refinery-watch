@@ -6,6 +6,7 @@ from refinery_watch.sources.text import (
     PageText,
     content_sha256,
     decode_html,
+    decode_html_with_codec,
     is_thin,
     normalise_text,
     page_text,
@@ -173,3 +174,44 @@ def test_decode_header_charset_wins_and_bad_names_fall_back() -> None:
     assert decode_html("café".encode("utf-16"), "utf-16") == "café"
     assert decode_html(b"caf\xc3\xa9", "no-such-codec") == "café"
     assert decode_html(b"caf\xff", None) == "caf�"
+
+
+APOSTROPHE_CP1252 = (
+    b"<html><body><p>Testville" + bytes([0x92]) + b"s crude unit shut.</p></body></html>"
+)
+META_LATIN1 = (
+    b'<html><head><meta charset="iso-8859-1"></head><body><p>Caf'
+    + bytes([0xE9])
+    + b"</p></body></html>"
+)
+
+
+def test_header_codec_is_returned_by_its_lookup_name() -> None:
+    text, codec = decode_html_with_codec(APOSTROPHE_CP1252, "windows-1252")
+    assert codec == "cp1252"
+    assert "Testville" + chr(0x2019) + "s" in text
+    assert text == decode_html(APOSTROPHE_CP1252, "windows-1252")
+
+
+def test_meta_codec_is_used_with_no_header() -> None:
+    text, codec = decode_html_with_codec(META_LATIN1, None)
+    assert codec == "iso8859-1"
+    assert "Caf" + chr(0xE9) in text
+
+
+def test_the_header_wins_over_the_meta_tag() -> None:
+    assert decode_html_with_codec(META_LATIN1, "windows-1252")[1] == "cp1252"
+
+
+def test_a_codec_off_the_allow_list_falls_through() -> None:
+    assert decode_html_with_codec(META_LATIN1, "utf-7")[1] == "iso8859-1"
+    assert decode_html_with_codec(APOSTROPHE_CP1252, "utf-7")[1] == "utf-8"
+
+
+def test_decode_html_is_the_text_half_on_every_fixture() -> None:
+    files = sorted(HANDMADE.parent.rglob("*.html"))
+    assert files
+    for path in files:
+        body = path.read_bytes()
+        for charset in (None, "utf-8", "windows-1252"):
+            assert decode_html(body, charset) == decode_html_with_codec(body, charset)[0]

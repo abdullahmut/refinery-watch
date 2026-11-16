@@ -75,7 +75,11 @@ def _codec(name: str) -> str | None:
     return found if found in ALLOWED_CODECS else None
 
 
-def decode_html(body: bytes, charset: str | None) -> str:
+def decode_html_with_codec(body: bytes, charset: str | None) -> tuple[str, str]:
+    """The text and the codec used: the given charset, else the meta tag, else utf-8.
+
+    Each is tried only when it is on ALLOWED_CODECS. The codec is the codecs.lookup name.
+    """
     candidates: list[str] = []
     if charset:
         candidates.append(charset)
@@ -86,10 +90,14 @@ def decode_html(body: bytes, charset: str | None) -> str:
         codec = _codec(name)
         if codec is not None:
             try:
-                return body.decode(codec, errors="replace")
+                return body.decode(codec, errors="replace"), codec
             except UnicodeError:
                 continue
-    return body.decode("utf-8", errors="replace")
+    return body.decode("utf-8", errors="replace"), "utf-8"
+
+
+def decode_html(body: bytes, charset: str | None) -> str:
+    return decode_html_with_codec(body, charset)[0]
 
 
 @dataclass(slots=True)

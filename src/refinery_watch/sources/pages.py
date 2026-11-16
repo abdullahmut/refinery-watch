@@ -4,13 +4,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from refinery_watch.sources.http import Fetcher, FetchResult
-from refinery_watch.sources.text import PageText, decode_html, page_text
+from refinery_watch.sources.text import PageText, decode_html_with_codec, page_text
 
 
 @dataclass(frozen=True, slots=True)
 class FetchedPage:
     result: FetchResult
     page: PageText
+    charset: str
 
 
 def fetch_page(fetcher: Fetcher, url: str) -> FetchedPage | None:
@@ -18,7 +19,8 @@ def fetch_page(fetcher: Fetcher, url: str) -> FetchedPage | None:
     result = fetcher.get(url, accept="text/html")
     if result.content_type != "text/html":
         return None
-    return FetchedPage(result, page_text(decode_html(result.body, result.charset)))
+    text, codec = decode_html_with_codec(result.body, result.charset)
+    return FetchedPage(result, page_text(text), codec)
 
 
 class Tally:

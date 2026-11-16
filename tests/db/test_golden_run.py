@@ -112,7 +112,7 @@ def test_a_replay_run_scores_logs_and_drops_its_schema(
     assert row["cost_usd"] == Decimal("0.000000")
     assert row["stopped_by_cap"] is False
     assert row["max_usd"] == Decimal("2.000000")
-    files = sorted((tmp_path / "out").iterdir())
+    files = sorted((tmp_path / "out" / "results").iterdir())
     assert [f.suffix for f in files] == [".json", ".md"]
     for path in files:
         text = path.read_text(encoding="utf-8")
@@ -240,3 +240,15 @@ def test_run_golden_checks_max_usd_before_any_schema(
     assert info.value.exit_code == 2
     assert golden_schemas(pg_server) == before
     assert log_rows(pg_server, fresh_schema) == []
+
+
+def test_an_out_dir_inside_the_repository_is_refused_before_any_schema(
+    pg_server: str, fresh_schema: str, pages: Path, refineries: None, clean: None
+) -> None:
+    before = golden_schemas(pg_server)
+    inside = golden.REPO_ROOT / "docs" / "specs" / "golden-results"
+    with pytest.raises(GoldenRefused, match="outside the repository") as info:
+        replay(pg_server, pages, inside, fresh_schema)
+    assert info.value.exit_code == 2
+    assert golden_schemas(pg_server) == before
+    assert not inside.exists() or not any(inside.iterdir())

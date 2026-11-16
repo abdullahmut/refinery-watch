@@ -434,3 +434,37 @@ def test_a_connection_that_landed_off_loopback_is_closed_and_refused() -> None:
     near = PeerStub("::1")
     assert golden_module.require_loopback_peer(cast(Any, near)) is near
     assert not near.closed
+
+
+def test_the_default_out_dir_sits_beside_the_golden_file(tmp_path: Path) -> None:
+    golden_file = tmp_path / "research" / "golden" / "golden_v0.json"
+    assert golden_module.default_out_dir(golden_file) == golden_file.resolve().parent / "runs"
+
+
+def test_main_passes_golden_out_dir_to_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = {
+        "GOLDEN_PATH": str(tmp_path / "golden.json"),
+        "GOLDEN_FIXTURES_DIR": str(tmp_path / "pages"),
+        "GOLDEN_OUT_DIR": str(tmp_path / "elsewhere"),
+    }
+    seen: dict[str, Any] = {}
+
+    def fake_run(*args: object, **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        raise golden_module.GoldenRefused("stop here", 1)
+
+    monkeypatch.setattr(golden_module, "_setting", lambda name: settings.get(name, ""))
+    monkeypatch.setattr(golden_module, "run_golden", fake_run)
+    assert golden_module.main(["--replay", str(tmp_path)]) == 1
+    assert seen["out_dir"] == tmp_path / "elsewhere"
+    del settings["GOLDEN_OUT_DIR"]
+    golden_module.main(["--replay", str(tmp_path)])
+    assert seen["out_dir"] == tmp_path.resolve() / "runs"
+
+
+def test_the_repository_root_and_its_children_are_refused() -> None:
+    for inside in (golden_module.REPO_ROOT, golden_module.REPO_ROOT / "docs" / "specs"):
+        with pytest.raises(golden_module.GoldenRefused):
+            golden_module.require_outside_repo(inside)

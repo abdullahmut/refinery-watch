@@ -660,9 +660,11 @@ ALLOWED_CONNINFO: Final = frozenset(
     | {"sslmode", "connect_timeout", "application_name"}
 )
 REDIRECT_ENV: Final = ("PGHOSTADDR", "PGHOST", "PGSERVICE", "PGSERVICEFILE")
-RUNS_DIR: Final = Path("docs/specs/golden-runs")
-RESULTS_DIR: Final = Path("docs/specs/golden-results")
-SOURCES_CSV: Final = Path(__file__).resolve().parents[3] / "data" / "sources.csv"
+REPO_ROOT: Final = Path(__file__).resolve().parents[3]
+SOURCES_CSV: Final = REPO_ROOT / "data" / "sources.csv"
+DEFAULT_OUT_NAME: Final = "runs"
+RESULTS_NAME: Final = "results"
+SAVED_NAME: Final = "saved"
 PUBLISHED_HOUR: Final = 12
 KNOWN_LABEL_CONFLICTS: Final = (
     "g003 labels a whole-plant stop CDU where the prompt says UTIL",
@@ -1109,12 +1111,15 @@ def run_golden(
     """One scored run. Refusals raise GoldenRefused before the throwaway schema exists.
 
     prices None means PRICES when live and ZERO_PRICES in replay. api None means the SDK in
-    live mode. The cap is max_usd, held per run, apart from the daily production cap.
+    live mode. The cap is max_usd, held per run, apart from the daily production cap. Reports
+    go to out_dir/results and live outcomes to out_dir/saved/<run time>; out_dir must be
+    outside the repository, since both hold article ids and saved outcomes hold quotes.
     """
     try:
         check_max_usd(max_usd)
     except MaxUsdRefused as exc:
         raise GoldenRefused(str(exc), 2) from None
+    require_outside_repo(out_dir)
     require_loopback(database_url)
     if live == (replay_dir is not None):
         raise GoldenRefused("give exactly one of --live and --replay", 2)
@@ -1147,7 +1152,7 @@ def run_golden(
         sdk = replay
     else:
         sdk = api or anthropic_api(anthropic_api_key(), EXTRACT_TIMEOUT_S)
-    save_dir = RUNS_DIR / f"{run_at:%Y%m%dT%H%M%SZ}" if live else None
+    save_dir = out_dir / SAVED_NAME / f"{run_at:%Y%m%dT%H%M%SZ}" if live else None
     schema = f"rw_golden_{secrets.token_hex(4)}"
     with _admin(database_url) as admin:
         admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
@@ -1204,8 +1209,19 @@ def run_golden(
             cap_usd=cap_usd,
         ),
     )
-    _write_reports(report, out_dir)
+    _write_reports(report, out_dir / RESULTS_NAME)
     return report
+
+
+def require_outside_repo(out_dir: Path) -> None:
+    resolved = out_dir.resolve()
+    if resolved == REPO_ROOT or REPO_ROOT in resolved.parents:
+        raise GoldenRefused("GOLDEN_OUT_DIR must be outside the repository", 2)
+
+
+def default_out_dir(golden_path: Path) -> Path:
+    """A runs folder beside the golden file, which lives outside the repository."""
+    return golden_path.resolve().parent / DEFAULT_OUT_NAME
 
 
 def _log_and_drop(
@@ -1276,6 +1292,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write("GOLDEN_PATH and GOLDEN_FIXTURES_DIR must be set\n")
         return 2
     url = _setting("GOLDEN_DATABASE_URL") or DEFAULT_DATABASE_URL
+    out_setting = _setting("GOLDEN_OUT_DIR")
+    out_dir = Path(out_setting) if out_setting else default_out_dir(Path(golden_path))
     try:
         require_loopback(url)
         report = run_golden(
@@ -1285,7 +1303,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             live=args.live,
             replay_dir=args.replay,
             max_usd=max_usd,
-            out_dir=RESULTS_DIR,
+            out_dir=out_dir,
             keep=args.keep,
         )
     except GoldenRefused as exc:

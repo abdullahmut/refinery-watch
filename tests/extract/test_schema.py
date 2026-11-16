@@ -105,3 +105,22 @@ def test_confidence_is_not_a_field() -> None:
 def test_extract_package_init_stays_empty() -> None:
     init = Path(schema.__file__).with_name("__init__.py")
     assert init.read_text(encoding="utf-8").strip() == ""
+
+
+@pytest.mark.parametrize("name", ["non_events", "unmatched", "needs_review"])
+def test_note_lists_over_twenty_entries_are_invalid(name: str) -> None:
+    data = sample()
+    entry: object = {"what": "w", "why": "y"} if name == "non_events" else "a plant"
+    data[name] = [entry] * 21
+    with pytest.raises(ValidationError):
+        parse_output(data)
+    data[name] = [entry] * 20
+    parse_output(data)
+
+
+@pytest.mark.parametrize("field_name", ["what", "why"])
+def test_non_event_text_over_200_characters_is_invalid(field_name: str) -> None:
+    data = sample()
+    data["non_events"][0][field_name] = "x" * 201
+    with pytest.raises(ValidationError):
+        parse_output(data)

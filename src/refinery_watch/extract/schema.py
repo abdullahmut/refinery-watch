@@ -2,12 +2,14 @@
 
 from collections.abc import Mapping
 from datetime import date
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal
 
 import anthropic
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from refinery_watch.db.events import SourceKind
+
+MAX_NOTES: Final = 20
 
 UnitCode = Literal[
     "CDU",
@@ -46,17 +48,19 @@ class ExtractedEvent(BaseModel):
 class NonEvent(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    what: str
-    why: str
+    what: Annotated[str, StringConstraints(max_length=200)]
+    why: Annotated[str, StringConstraints(max_length=200)]
 
 
 class ExtractionOutput(BaseModel):
+    """Every list but events is capped: more than MAX_NOTES entries is invalid output."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     events: list[ExtractedEvent]
-    non_events: list[NonEvent]
-    unmatched: list[str]
-    needs_review: list[str]
+    non_events: Annotated[list[NonEvent], Field(max_length=MAX_NOTES)]
+    unmatched: Annotated[list[str], Field(max_length=MAX_NOTES)]
+    needs_review: Annotated[list[str], Field(max_length=MAX_NOTES)]
 
 
 def output_schema() -> dict[str, object]:

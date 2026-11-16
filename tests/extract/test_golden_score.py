@@ -370,3 +370,64 @@ def test_a_failed_outcome_save_is_logged_not_raised(
     outcome = CallOutcome("ok", "m", 1, 1, Decimal(0), False, None, None, None, None)
     client._save(outcome)
     assert "could not save the outcome for g901" in caplog.text
+
+
+GOOD_URL = "postgresql://owner:pw@127.0.0.1:5432/refinery_watch_test"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        GOOD_URL,
+        "postgresql://owner:pw@localhost/db?sslmode=disable&connect_timeout=5",
+        "postgresql://owner:pw@[::1]:5432/db?application_name=golden",
+        "postgresql://owner:pw@127.0.0.1/db?hostaddr=127.0.0.1",
+    ],
+)
+def test_loopback_urls_are_accepted(url: str) -> None:
+    golden_module.require_loopback(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://owner:pw@db.example.com/db",
+        "postgresql://owner:pw@127.0.0.1,db.example.com/db",
+        "postgresql://owner:pw@127.0.0.1/db?host=db.example.com",
+        "postgresql://owner:pw@127.0.0.1/db?hostaddr=10.0.0.5",
+        "postgresql://owner:pw@127.0.0.1/db?service=prod",
+        "postgresql://owner:pw@127.0.0.1/db?options=-csearch_path%3Dx",
+        "postgresql:///db",
+        "not a url at all = =",
+    ],
+)
+def test_other_urls_are_refused(url: str) -> None:
+    with pytest.raises(golden_module.GoldenRefused) as info:
+        golden_module.require_loopback(url)
+    assert info.value.exit_code == 2
+
+
+@pytest.mark.parametrize("name", ["PGHOSTADDR", "PGHOST", "PGSERVICE", "PGSERVICEFILE"])
+def test_redirecting_environment_is_refused(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    monkeypatch.setenv(name, "10.10.0.5")
+    with pytest.raises(golden_module.GoldenRefused, match=name):
+        golden_module.require_loopback(GOOD_URL)
+
+
+class PeerStub:
+    def __init__(self, hostaddr: str) -> None:
+        self.info = type("Info", (), {"hostaddr": hostaddr})()
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_a_connection_that_landed_off_loopback_is_closed_and_refused() -> None:
+    far = PeerStub("10.0.0.5")
+    with pytest.raises(golden_module.GoldenRefused):
+        golden_module.require_loopback_peer(cast(Any, far))
+    assert far.closed
+    near = PeerStub("::1")
+    assert golden_module.require_loopback_peer(cast(Any, near)) is near
+    assert not near.closed

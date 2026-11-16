@@ -16,13 +16,13 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Final, Literal
-from urllib.parse import parse_qs, urlsplit
 
 import anthropic
 import httpx2
 import psycopg
 from anthropic.types import Message
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import DictRow, dict_row
 
 from refinery_watch.config import ConfigError, anthropic_api_key, refineries_csv_path
@@ -654,7 +654,12 @@ DEFAULT_DATABASE_URL: Final = (
     "postgresql://refinery_test_owner:refinery_test_owner@127.0.0.1:5432/refinery_watch_test"
 )
 LOOPBACK_HOSTS: Final = frozenset({"127.0.0.1", "localhost", "::1"})
-REDIRECT_PARAMS: Final = frozenset({"host", "hostaddr", "service"})
+LOOPBACK_ADDRESSES: Final = frozenset({"127.0.0.1", "::1"})
+ALLOWED_CONNINFO: Final = frozenset(
+    {"host", "hostaddr", "port", "dbname", "user", "password"}
+    | {"sslmode", "connect_timeout", "application_name"}
+)
+REDIRECT_ENV: Final = ("PGHOSTADDR", "PGHOST", "PGSERVICE", "PGSERVICEFILE")
 RUNS_DIR: Final = Path("docs/specs/golden-runs")
 RESULTS_DIR: Final = Path("docs/specs/golden-results")
 SOURCES_CSV: Final = Path(__file__).resolve().parents[3] / "data" / "sources.csv"
@@ -700,16 +705,33 @@ def parse_max_usd(text: str | None) -> Decimal:
 
 
 def require_loopback(url: str) -> None:
-    """Refuses any database URL that could reach past this machine."""
-    parts = urlsplit(url)
+    """Refuses any database setting that could reach past this machine, before connecting.
+
+    Only sslmode, connect_timeout and application_name may ride along with the address.
+    """
+    for name in REDIRECT_ENV:
+        if os.environ.get(name):
+            raise GoldenRefused(f"{name} is set; unset it to run the golden set", 2)
     try:
-        host = parts.hostname
-    except ValueError:
-        host = None
-    if "," in parts.netloc or host not in LOOPBACK_HOSTS:
-        raise GoldenRefused("GOLDEN_DATABASE_URL must name a loopback host", 2)
-    if REDIRECT_PARAMS & set(parse_qs(parts.query)):
-        raise GoldenRefused("GOLDEN_DATABASE_URL must not redirect the host in its query", 2)
+        info = conninfo_to_dict(url)
+    except psycopg.ProgrammingError:
+        raise GoldenRefused("GOLDEN_DATABASE_URL is not a valid connection string", 2) from None
+    extra = sorted(set(info) - ALLOWED_CONNINFO)
+    if extra:
+        raise GoldenRefused(f"GOLDEN_DATABASE_URL must not set {', '.join(extra)}", 2)
+    if info.get("host") not in LOOPBACK_HOSTS:
+        raise GoldenRefused("GOLDEN_DATABASE_URL must name one loopback host", 2)
+    hostaddr = info.get("hostaddr")
+    if hostaddr is not None and hostaddr not in LOOPBACK_ADDRESSES:
+        raise GoldenRefused("GOLDEN_DATABASE_URL hostaddr must be loopback", 2)
+
+
+def require_loopback_peer[C: psycopg.Connection[DictRow]](conn: C) -> C:
+    """Checks where libpq actually connected, and closes the connection if it is not loopback."""
+    if conn.info.hostaddr not in LOOPBACK_ADDRESSES:
+        conn.close()
+        raise GoldenRefused("the database connection is not on loopback", 2)
+    return conn
 
 
 class MemoryStore:
@@ -855,17 +877,18 @@ class GoldenClient(CappedClient):
 
 
 def _admin(url: str) -> psycopg.Connection[DictRow]:
-    return psycopg.connect(url, autocommit=True, row_factory=dict_row)
+    return require_loopback_peer(psycopg.connect(url, autocommit=True, row_factory=dict_row))
 
 
 def _open(url: str, schema: str) -> Conn:
-    return psycopg.connect(
+    conn = psycopg.connect(
         url,
         row_factory=dict_row,
         autocommit=False,
         application_name="refinery-watch-golden",
         options=f"-c search_path={schema}",
     )
+    return require_loopback_peer(conn)
 
 
 @dataclass(slots=True)

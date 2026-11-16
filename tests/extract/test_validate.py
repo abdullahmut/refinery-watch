@@ -262,3 +262,8 @@ def test_rejected_events_never_reach_a_writer() -> None:
     assert "import write_event" not in source
     assert "write_event(" not in source
     assert "execute(" not in source
+
+
+@pytest.mark.parametrize("blank", ["   ", "\t\n", " " * 5])
+def test_blank_evidence_is_not_verbatim(blank: str) -> None:
+    assert reason(event(evidence=blank)) == "evidence_not_verbatim"

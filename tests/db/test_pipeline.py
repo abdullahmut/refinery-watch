@@ -846,3 +846,11 @@ def test_a_failed_record_still_leaves_one_paid_row(
     assert job.reviews() == [("invalid_output", "record failed: ValueError")]
     assert pending_documents(conn, PROMPT_VERSION, 50) == []
     conn.commit()
+
+
+def test_whitespace_evidence_goes_to_review_with_no_source(conn: Conn) -> None:
+    job = Job(conn, _fire_again_with(lambda e: e.update(evidence="   ")))
+    doc = store_article(conn, job.store, "testville_fire_again.html")
+    job.extract(doc)
+    assert "evidence_not_verbatim" in [r for r, _ in job.reviews()]
+    assert job.scalar("SELECT count(*) FROM event_source WHERE btrim(evidence) = ''") == 0

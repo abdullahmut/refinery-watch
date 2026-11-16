@@ -71,7 +71,8 @@ def _check(
     ref = refs[rid]
     if ref.status != "operating":
         return "plant_closed", f"{rid} is {ref.status}"
-    if comparable(event.evidence) not in comparable(doc.body):
+    quote = comparable(event.evidence)
+    if not quote or quote not in comparable(doc.body):
         return "evidence_not_verbatim", "evidence is not a quote from the body"
     for name, day in (
         ("start_date", event.start_date),

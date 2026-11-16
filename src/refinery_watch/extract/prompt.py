@@ -1,5 +1,6 @@
 """The extraction prompt and the one request built from a document and its candidates."""
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -13,6 +14,8 @@ from refinery_watch.llm.client import LlmRequest
 from refinery_watch.llm.pricing import EXTRACT_EFFORT, EXTRACT_MAX_TOKENS, EXTRACT_MODEL
 
 PROMPT_VERSION: Final = "extract_v1"
+NEWLINE: Final = chr(10)
+_ARTICLE_TAG: Final = re.compile("</?article", re.IGNORECASE)
 BODY_MAX_CHARS: Final = 30_000
 
 
@@ -54,12 +57,16 @@ def _candidate_line(ref: RefineryRef) -> str:
     )
 
 
+def untrusted(text: str) -> str:
+    """Article text with every <article or </article tag opener removed, so it cannot close
+    the block it is wrapped in."""
+    return _ARTICLE_TAG.sub("", text)
+
+
 def user_message(doc: DocumentText, candidates: Sequence[RefineryRef]) -> str:
+    """Date, source and candidates first, then the headline and body inside <article>."""
     day = doc.publication_date
     lines = [
-        "Headline:",
-        doc.headline,
-        "",
         "Publication date:",
         f"{day:%A} {day.isoformat()}",
         "",
@@ -69,10 +76,15 @@ def user_message(doc: DocumentText, candidates: Sequence[RefineryRef]) -> str:
         "Candidate refineries:",
         *(_candidate_line(ref) for ref in candidates),
         "",
+        "<article>",
+        "Headline:",
+        untrusted(doc.headline),
+        "",
         "Body:",
-        doc.body,
+        untrusted(doc.body),
+        "</article>",
     ]
-    return "\n".join(lines)
+    return NEWLINE.join(lines)
 
 
 def build_request(doc: DocumentText, candidates: Sequence[RefineryRef]) -> LlmRequest:

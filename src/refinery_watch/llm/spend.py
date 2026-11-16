@@ -1,4 +1,7 @@
-"""Today's model spend, read under the spend lock. The caller owns the transaction."""
+"""Model spend read under the spend lock: today's production spend, or one eval run's.
+
+The caller owns the transaction.
+"""
 
 from decimal import Decimal
 from typing import Final

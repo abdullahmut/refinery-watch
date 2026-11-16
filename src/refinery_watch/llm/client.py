@@ -68,7 +68,9 @@ class CallOutcome:
 
 
 class CapReached(RuntimeError):  # noqa: N818
-    """Today's spend plus this call's estimate is over the cap. Nothing was sent."""
+    """Spend so far (today's production spend, or the eval run's) plus this call's estimate is
+    over the cap. Nothing was sent.
+    """
 
     def __init__(self, spent: Decimal, estimate: Decimal, cap: Decimal) -> None:
         self.spent = spent

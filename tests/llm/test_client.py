@@ -216,7 +216,7 @@ def test_reply_failing_validation_keeps_its_usage() -> None:
     assert outcome.cost_usd == cost_usd(Usage(900, 300), PRICES[EXTRACT_MODEL])
 
 
-def test_missing_parsed_output_is_ok_with_no_object() -> None:
+def test_a_reply_that_is_not_json_is_ok_with_no_object() -> None:
     api = FakeMessagesAPI(response(text="not json"))
     outcome, recorded, _ = run(api)
     assert recorded == [outcome]
@@ -225,7 +225,7 @@ def test_missing_parsed_output_is_ok_with_no_object() -> None:
     assert outcome.error is not None
 
 
-def test_cap_reached_before_parse_and_before_record() -> None:
+def test_cap_reached_before_any_send_and_before_record() -> None:
     api = FakeMessagesAPI(ok_answer())
     recorded: list[CallOutcome] = []
     capped = CappedClient(api, cap_usd=CAP, cap_tz="UTC")

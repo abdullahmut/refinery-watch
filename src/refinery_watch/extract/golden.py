@@ -107,6 +107,15 @@ RULE_TEXT: Final[Mapping[FieldRule, str]] = {
 WRITTEN_RESOLUTIONS: Final = (Written, Revised, Corroborated, KeptRefused)
 
 Value = str | Decimal | date | None
+ArticleStatus = Literal[
+    "scored",
+    "fixture missing",
+    "duplicate content",
+    "thin_page",
+    "prefilter_rejected",
+    "not run (cap)",
+    "no saved outcome",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,7 +208,7 @@ class FieldMiss:
 @dataclass(frozen=True, slots=True)
 class ArticleScore:
     article: str
-    status: str
+    status: ArticleStatus
     expected: int
     extracted: int
     written: int
@@ -238,7 +247,7 @@ class RunFacts:
     prompt_version: str = PROMPT_VERSION
     model: str = EXTRACT_MODEL
     run_at: datetime | None = None
-    statuses: Mapping[str, str] = field(default_factory=dict)
+    statuses: Mapping[str, ArticleStatus] = field(default_factory=dict)
     label_conflicts: tuple[str, ...] = ()
     tokens_in: int = 0
     tokens_out: int = 0
@@ -672,7 +681,7 @@ KNOWN_LABEL_CONFLICTS: Final = (
     "g010 RHU is not in R0005 major_units",
     "g008 gives 380 against a 395 nameplate",
 )
-NOT_RUN_CAP: Final = "not run (cap)"
+NOT_RUN_CAP: Final[ArticleStatus] = "not run (cap)"
 GOLDEN_JOB: Final = "golden_score"
 
 log = logging.getLogger(__name__)
@@ -912,7 +921,7 @@ def _open(url: str, schema: str) -> Conn:
 class _Stored:
     article: GoldArticle
     raw_document_id: int | None
-    status: str
+    status: ArticleStatus
     bound: int
 
 
@@ -959,7 +968,7 @@ def _store_articles(
         if not isinstance(result, Stored):
             stored.append(_Stored(article, None, "duplicate content", bound))
             continue
-        status = "scored"
+        status: ArticleStatus = "scored"
         if is_thin(page):
             flag_thin_page(
                 conn, result.raw_document_id, article.url, len(page.text), page.image_count
@@ -988,7 +997,7 @@ def _extract_all(
     replay: ReplayAPI | None,
     store: MemoryStore,
     stored: Sequence[_Stored],
-    statuses: dict[str, str],
+    statuses: dict[str, ArticleStatus],
     run_id: int,
 ) -> _Extracted:
     refs = load_refineries(conn)
@@ -1108,7 +1117,9 @@ def run_golden(
     keep: bool = False,
     api: MessagesAPI | None = None,
 ) -> GoldenReport:
-    """One scored run. Refusals raise GoldenRefused before the throwaway schema exists.
+    """One scored run. A refused input raises GoldenRefused before the throwaway schema exists;
+    a failed golden_run write raises it after, with the schema kept and the run's own error, if
+    any, as its cause.
 
     prices None means PRICES when live and ZERO_PRICES in replay. api None means the SDK in
     live mode. The cap is max_usd, held per run, apart from the daily production cap. Reports
@@ -1129,14 +1140,14 @@ def run_golden(
         raise GoldenRefused(f"fixtures missing: {', '.join(missing)}", 2)
     table = prices if prices is not None else (PRICES if live else ZERO_PRICES)
     cap_usd = max_usd
-    print(f"max_usd={max_usd} cap_usd={cap_usd}")  # noqa: T201
+    log.info("max_usd=%s cap_usd=%s", max_usd, cap_usd)
     docs = [
         _estimate_doc(a, _page(_fixture(fixtures_dir, a)))
         for a in golden.articles
         if a.id not in missing
     ]
     estimate = pre_run_estimate(docs, table)
-    print(f"pessimistic estimate for {len(docs)} calls: {estimate} USD")  # noqa: T201
+    log.info("pessimistic estimate for %d calls: %s USD", len(docs), estimate)
     if estimate > cap_usd:
         raise GoldenRefused(f"estimate {estimate} USD is over cap_usd {cap_usd} USD", 1)
     if not log_table_exists(database_url, log_schema):
@@ -1158,6 +1169,7 @@ def run_golden(
         admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
     run_id: int | None = None
     stopped = False
+    body_error: BaseException | None = None
     try:
         upgrade(database_url, app_role=GOLDEN_APP_ROLE, schema=schema)
         conn = _open(database_url, schema)
@@ -1177,24 +1189,33 @@ def run_golden(
                 prices=table,
                 save_dir=save_dir,
             )
-            statuses: dict[str, str] = {}
+            statuses: dict[str, ArticleStatus] = {}
             extracted = _extract_all(conn, client, replay, store, stored, statuses, run_id)
             stopped = extracted.stopped_by_cap
             tokens_in, tokens_out, cost = _spend(conn, run_id)
         finally:
             conn.close()
+    except BaseException as exc:
+        body_error = exc
+        raise
     finally:
-        _log_and_drop(
-            database_url,
-            log_schema,
-            schema,
-            run_id,
-            run_name=run_name,
-            mode=mode,
-            max_usd=max_usd,
-            stopped_by_cap=stopped,
-            keep=keep,
-        )
+        try:
+            _log_and_drop(
+                database_url,
+                log_schema,
+                schema,
+                run_id,
+                run_name=run_name,
+                mode=mode,
+                max_usd=max_usd,
+                stopped_by_cap=stopped,
+                keep=keep,
+            )
+        except GoldenRefused as refused:
+            # Keep the run's own failure visible as the cause, not hidden behind this one.
+            if body_error is not None:
+                raise refused from body_error
+            raise
     report = score(
         golden,
         extracted.predicted,
@@ -1251,9 +1272,8 @@ def _log_and_drop(
                     stopped_by_cap=stopped_by_cap,
                 )
     except Exception as exc:
-        print(f"golden_run not written; schema {schema} kept")  # noqa: T201
         message = f"golden_run not written ({type(exc).__name__}); kept {schema}"
-        raise GoldenRefused(message, 1) from None
+        raise GoldenRefused(message, 1) from exc
     if not keep:
         with _admin(database_url) as admin:
             admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
@@ -1265,6 +1285,7 @@ def _setting(name: str) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """python -m refinery_watch.extract.golden --live --yes | --replay DIR [--max-usd USD]"""
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     parser = argparse.ArgumentParser(prog="python -m refinery_watch.extract.golden")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--yes", action="store_true")

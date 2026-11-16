@@ -2,10 +2,11 @@
 
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 
 import anthropic
 import httpx2
@@ -870,3 +871,28 @@ def test_an_eval_client_on_another_run_is_refused(conn: Conn) -> None:
     with pytest.raises(ValueError, match="own job run"):
         job.extract(doc)
     assert job.api.calls == []
+
+
+class OtherShapeClient:
+    """A client stub whose outcome holds an object of another class."""
+
+    eval_run_id = None
+    run_kind = "production"
+
+    def call(self, conn: Conn, request: Any, record: Any, *, fallback: Any = None) -> Any:
+        from refinery_watch.llm.client import CallOutcome
+
+        paid = CallOutcome("ok", "m", 1, 1, Decimal("0.000001"), False, None, "{}", None, None)
+        record(paid)
+        return replace(paid, output=cast(Any, object()))
+
+
+def test_an_output_of_another_class_is_a_pipeline_error(conn: Conn) -> None:
+    job = Job(conn)
+    doc = store_article(conn, job.store, "testville_fire.html")
+    result = extract_document(
+        conn, cast(Any, OtherShapeClient()), job.store, job.matcher, job.refs, doc, job.run_id
+    )
+    assert not result.extraction_ok
+    reasons = [r for r, _ in job.reviews()]
+    assert reasons == ["pipeline_error"]

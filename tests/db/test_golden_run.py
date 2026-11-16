@@ -252,3 +252,47 @@ def test_an_out_dir_inside_the_repository_is_refused_before_any_schema(
     assert info.value.exit_code == 2
     assert golden_schemas(pg_server) == before
     assert not inside.exists() or not any(inside.iterdir())
+
+
+def test_a_run_failure_stays_the_cause_when_the_log_write_also_fails(
+    pg_server: str,
+    fresh_schema: str,
+    pages: Path,
+    tmp_path: Path,
+    refineries: None,
+    clean: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken_extract(*args: object, **kwargs: object) -> Any:
+        raise RuntimeError("extraction broke")
+
+    def broken_log(*args: object, **kwargs: object) -> int:
+        raise RuntimeError("log table locked")
+
+    monkeypatch.setattr(golden, "_extract_all", broken_extract)
+    monkeypatch.setattr(golden, "write_golden_run", broken_log)
+    with pytest.raises(GoldenRefused) as info:
+        replay(pg_server, pages, tmp_path / "out", fresh_schema)
+    assert isinstance(info.value.__cause__, RuntimeError)
+    assert str(info.value.__cause__) == "extraction broke"
+
+
+def test_a_run_failure_alone_propagates_and_the_run_is_still_logged(
+    pg_server: str,
+    fresh_schema: str,
+    pages: Path,
+    tmp_path: Path,
+    refineries: None,
+    clean: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken_extract(*args: object, **kwargs: object) -> Any:
+        raise RuntimeError("extraction broke")
+
+    before = golden_schemas(pg_server)
+    monkeypatch.setattr(golden, "_extract_all", broken_extract)
+    with pytest.raises(RuntimeError, match="extraction broke"):
+        replay(pg_server, pages, tmp_path / "out", fresh_schema)
+    assert golden_schemas(pg_server) == before
+    (row,) = log_rows(pg_server, fresh_schema)
+    assert row["calls"] == 0

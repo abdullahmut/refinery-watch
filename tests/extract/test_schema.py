@@ -9,10 +9,14 @@ from refinery_watch.extract import schema
 from refinery_watch.extract.schema import (
     ExtractedEvent,
     ExtractionOutput,
-    output_schema,
     parse_output,
 )
 from refinery_watch.llm.client import json_schema_for
+
+
+def output_schema() -> dict[str, object]:
+    return json_schema_for(ExtractionOutput)
+
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "extract" / "output_g001_shape.json"
 
@@ -92,10 +96,6 @@ def test_output_schema_drops_keywords_the_api_rejects() -> None:
     text = json.dumps(output_schema())
     for keyword in ('"pattern"', '"maxLength"', '"minLength"', '"exclusiveMinimum"'):
         assert keyword not in text
-
-
-def test_the_client_sends_the_same_schema() -> None:
-    assert json_schema_for(ExtractionOutput) == output_schema()
 
 
 def test_confidence_is_not_a_field() -> None:

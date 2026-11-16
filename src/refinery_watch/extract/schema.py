@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from datetime import date
 from typing import Annotated, Final, Literal
 
-import anthropic
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from refinery_watch.db.events import SourceKind
@@ -61,15 +60,6 @@ class ExtractionOutput(BaseModel):
     non_events: Annotated[list[NonEvent], Field(max_length=MAX_NOTES)]
     unmatched: Annotated[list[str], Field(max_length=MAX_NOTES)]
     needs_review: Annotated[list[str], Field(max_length=MAX_NOTES)]
-
-
-def output_schema() -> dict[str, object]:
-    """The schema as sent: keywords structured output rejects are dropped by the SDK's transform.
-
-    Pydantic still enforces them on the returned object.
-    """
-    schema: dict[str, object] = anthropic.transform_schema(ExtractionOutput.model_json_schema())
-    return schema
 
 
 def parse_output(data: str | Mapping[str, object] | None) -> ExtractionOutput:

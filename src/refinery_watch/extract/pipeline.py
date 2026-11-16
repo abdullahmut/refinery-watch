@@ -23,6 +23,7 @@ from refinery_watch.db.connect import Conn, connect
 from refinery_watch.db.events import NewEventRow, Written, require_row
 from refinery_watch.extract.matching import RefineryHit, RefineryMatcher, RefineryRef
 from refinery_watch.extract.prompt import (
+    BODY_MAX_CHARS,
     PROMPT_VERSION,
     DocumentText,
     build_request,
@@ -301,7 +302,15 @@ def _notes(
     for line in output.needs_review:
         _review(conn, result, rid, extraction_id, {"note": line}, "model_needs_review", line)
     if doc.body_truncated:
-        _review(conn, result, rid, extraction_id, {}, "body_truncated", "body cut at 30000 chars")
+        _review(
+            conn,
+            result,
+            rid,
+            extraction_id,
+            {},
+            "body_truncated",
+            f"body cut at {BODY_MAX_CHARS} chars",
+        )
     conn.commit()
 
 
@@ -315,7 +324,7 @@ def _write(
     refs: Mapping[str, RefineryRef],
     matcher: RefineryMatcher,
 ) -> None:
-    """Step 5. No model call, fetch or object store read happens from here on."""
+    """The writes. No model call, fetch or object store read happens from here on."""
     checked = [validate_event(e, doc, hits, refs, extraction_id) for e in output.events]
     candidates = order_for_write([c for c in checked if isinstance(c, Candidate)])
     resolutions: dict[int, Resolution] = {}
@@ -427,6 +436,9 @@ def extract_document(
         conn.commit()
         return result
     if not isinstance(outcome.output, ExtractionOutput):
+        detail = f"output is {type(outcome.output).__name__}, not ExtractionOutput"
+        _review(conn, result, raw_document_id, extraction_id, {}, "pipeline_error", detail)
+        conn.commit()
         return result
     result.extraction_ok = True
     _write(conn, result, doc, extraction_id, outcome.output, hits, refs, matcher)

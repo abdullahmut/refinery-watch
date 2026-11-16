@@ -14,6 +14,8 @@ from pydantic import BaseModel, ValidationError
 from refinery_watch.db.connect import Conn
 from refinery_watch.llm.pricing import (
     EXTRACT_TIMEOUT_S,
+    GOLDEN_HARD_CAP_USD,
+    HARD_CAP_USD,
     PRICES,
     REQUEST_OVERHEAD_TOKENS,
     ModelPrice,
@@ -23,13 +25,14 @@ from refinery_watch.llm.pricing import (
     price_for,
     thinking_off,
 )
-from refinery_watch.llm.spend import cap_allows, lock_spend, spent_today_usd
+from refinery_watch.llm.spend import cap_allows, lock_spend, spent_in_run_usd, spent_today_usd
 
 log = logging.getLogger(__name__)
 
 Purpose = Literal["extraction", "note_summary"]
 CallStatus = Literal["ok", "refused", "truncated", "api_error", "timeout"]
 Effort = Literal["low", "medium", "high"]
+RunKind = Literal["production", "eval"]
 
 
 class MessagesAPI(Protocol):
@@ -115,14 +118,24 @@ class CappedClient:
         *,
         cap_usd: Decimal,
         cap_tz: str,
+        eval_run_id: int | None = None,
         prices: Mapping[str, ModelPrice] = PRICES,
         timeout_s: float = EXTRACT_TIMEOUT_S,
     ) -> None:
+        """Production mode holds the daily cap. With eval_run_id, the cap is per eval run."""
+        ceiling = GOLDEN_HARD_CAP_USD if eval_run_id is not None else HARD_CAP_USD
+        if not cap_usd.is_finite() or not Decimal(0) < cap_usd <= ceiling:
+            raise ValueError(f"cap_usd must be above 0 and at most {ceiling}")
+        self._eval_run_id = eval_run_id
         self._api = api
         self._cap = cap_usd
         self._cap_tz = cap_tz
         self._prices = prices
         self._timeout_s = timeout_s
+
+    @property
+    def run_kind(self) -> RunKind:
+        return "eval" if self._eval_run_id is not None else "production"
 
     def estimate(self, request: LlmRequest) -> Decimal:
         price = price_for(request.model, self._prices)
@@ -137,15 +150,20 @@ class CappedClient:
         """
         price = price_for(request.model, self._prices)
         lock_spend(conn)
-        spent = spent_today_usd(conn, self._cap_tz)
+        if self._eval_run_id is not None:
+            spent = spent_in_run_usd(conn, self._eval_run_id)
+        else:
+            spent = spent_today_usd(conn, self._cap_tz)
         estimate = self.estimate(request)
         if not cap_allows(spent, estimate, self._cap):
             raise CapReached(spent, estimate, self._cap)
         outcome = self._send(request, price)
         record(outcome)
         log.info(
-            "llm call purpose=%s model=%s tokens_in=%d tokens_out=%d cost_usd=%s status=%s",
+            "llm call purpose=%s run_kind=%s model=%s tokens_in=%d tokens_out=%d cost_usd=%s"
+            " status=%s",
             request.purpose,
+            self.run_kind,
             outcome.model,
             outcome.tokens_in,
             outcome.tokens_out,

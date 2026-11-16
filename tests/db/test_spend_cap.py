@@ -4,17 +4,40 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import psycopg
 import pytest
+from pydantic import BaseModel
 from tests.db.helpers import add_document, open_in_schema, wait_for_lock_waiter
+from tests.llm.fake_api import FakeMessagesAPI, response
 
 from refinery_watch.db.connect import Conn
-from refinery_watch.llm.spend import cap_allows, lock_spend, spent_today_usd
+from refinery_watch.llm.client import CallOutcome, CappedClient, LlmRequest
+from refinery_watch.llm.pricing import EXTRACT_MODEL
+from refinery_watch.llm.spend import cap_allows, lock_spend, spent_in_run_usd, spent_today_usd
 
 pytestmark = pytest.mark.integration
 
 ONE_SECOND = timedelta(seconds=1)
+
+
+class Probe(BaseModel):
+    a: int
+    b: str
+
+
+def probe_request() -> LlmRequest:
+    return LlmRequest(
+        purpose="extraction",
+        model=EXTRACT_MODEL,
+        system="s",
+        user="u",
+        max_tokens=16,
+        output_format=Probe,
+        effort="low",
+        thinking_disabled=True,
+    )
 
 
 def day_start(conn: Conn, tz: str) -> datetime:
@@ -28,13 +51,21 @@ def day_start(conn: Conn, tz: str) -> datetime:
     return start
 
 
-def add_extraction(conn: Conn, cost: str, called_at: datetime | None = None, n: int = 1) -> None:
+def add_extraction(
+    conn: Conn,
+    cost: str,
+    called_at: datetime | None = None,
+    n: int = 1,
+    *,
+    run_kind: str = "production",
+    job_run_id: int | None = None,
+) -> None:
     conn.execute(
-        "INSERT INTO extraction (raw_document_id, model, prompt_version, called_at, tokens_in,"
-        " tokens_out, cost_usd, status, output)"
-        " VALUES (%s, 'test-model', 'extract_v1', coalesce(%s, clock_timestamp()), 10, 1, %s,"
-        " 'ok', '{}')",
-        (add_document(conn, n), called_at, Decimal(cost)),
+        "INSERT INTO extraction (raw_document_id, job_run_id, model, prompt_version, called_at,"
+        " tokens_in, tokens_out, cost_usd, status, output, run_kind)"
+        " VALUES (%s, %s, 'test-model', 'extract_v1', coalesce(%s, clock_timestamp()), 10, 1,"
+        " %s, 'ok', '{}', %s)",
+        (add_document(conn, n), job_run_id, called_at, Decimal(cost), run_kind),
     )
 
 
@@ -106,3 +137,79 @@ def test_second_check_waits_for_the_first_and_sees_its_spend(
         for conn in (a, b, watcher):
             conn.close()
     assert time.monotonic() - started < 10
+
+
+def new_job_run(conn: Conn, job: str) -> int:
+    row = conn.execute("INSERT INTO job_run (job) VALUES (%s) RETURNING id", (job,)).fetchone()
+    assert row is not None
+    return int(row["id"])
+
+
+def test_the_production_cap_ignores_eval_spend(db: Conn) -> None:
+    run_id = new_job_run(db, "golden_score")
+    add_extraction(db, "1.45", n=1, run_kind="eval", job_run_id=run_id)
+    add_extraction(db, "1.40", n=2)
+    spent = spent_today_usd(db, "UTC")
+    assert spent == Decimal("1.400000")
+    assert cap_allows(spent, Decimal("0.10"), Decimal("1.50"))
+    assert not cap_allows(spent, Decimal("0.11"), Decimal("1.50"))
+
+
+def test_run_spend_sums_only_eval_rows_of_that_run(db: Conn) -> None:
+    mine = new_job_run(db, "golden_score")
+    other = new_job_run(db, "golden_other")
+    add_extraction(db, "0.30", n=1, run_kind="eval", job_run_id=mine)
+    add_extraction(db, "0.20", n=2, run_kind="eval", job_run_id=mine)
+    add_extraction(db, "0.70", n=3, run_kind="eval", job_run_id=other)
+    add_extraction(db, "0.90", n=4, job_run_id=mine)
+    assert spent_in_run_usd(db, mine) == Decimal("0.500000")
+    assert spent_in_run_usd(db, other) == Decimal("0.700000")
+
+
+def test_an_eval_call_and_a_production_call_share_the_spend_lock(
+    seeded_schema: str, app_url: str
+) -> None:
+    a = open_in_schema(app_url, seeded_schema)
+    b = open_in_schema(app_url, seeded_schema)
+    watcher = open_in_schema(app_url, seeded_schema)
+    run_id = new_job_run(a, "golden_score")
+    a.commit()
+    results: list[CallOutcome] = []
+    waited: list[bool] = []
+
+    def record_on(conn: Conn, kind: str, job: int | None, n: int) -> Any:
+        def record(outcome: CallOutcome) -> None:
+            add_extraction(conn, str(outcome.cost_usd), n=n, run_kind=kind, job_run_id=job)
+
+        return record
+
+    production = CappedClient(
+        FakeMessagesAPI(response(parsed=Probe(a=1, b="x"))), cap_usd=Decimal("1.50"), cap_tz="UTC"
+    )
+
+    def production_call() -> None:
+        results.append(production.call(b, probe_request(), record_on(b, "production", None, 2)))
+        b.commit()
+
+    thread = threading.Thread(target=production_call)
+
+    def start_production_while_holding_the_lock() -> None:
+        thread.start()
+        wait_for_lock_waiter(watcher)
+        waited.append(thread.is_alive())
+
+    eval_api = FakeMessagesAPI(response(parsed=Probe(a=1, b="x")))
+    eval_api.before = start_production_while_holding_the_lock
+    evaluating = CappedClient(eval_api, cap_usd=Decimal("2.00"), cap_tz="UTC", eval_run_id=run_id)
+    try:
+        evaluating.call(a, probe_request(), record_on(a, "eval", run_id, 1))
+        a.commit()
+        thread.join(timeout=5)
+        assert waited == [True]
+        assert not thread.is_alive()
+        assert [r.status for r in results] == ["ok"]
+        assert spent_in_run_usd(a, run_id) > 0
+        a.commit()
+    finally:
+        for conn in (a, b, watcher):
+            conn.close()

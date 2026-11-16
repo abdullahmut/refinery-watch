@@ -25,12 +25,14 @@ from refinery_watch.llm.pricing import (
     PRICES,
     REQUEST_OVERHEAD_TOKENS,
     SUMMARY_MODEL,
+    ModelPrice,
+    RateCard,
     UnknownModel,
     Usage,
     cost_usd,
     estimate_usd,
 )
-from refinery_watch.llm.spend import SPEND_LOCK_KEY
+from refinery_watch.llm.spend import SPEND_LOCK_KEY, SPENT_IN_RUN_SQL
 
 CAP = Decimal("1.50")
 BANNED = ("temperature", "top_p", "top_k", "tools", "tool_choice", "fallbacks", "betas")
@@ -53,14 +55,17 @@ class FakeCursor:
 class FakeConn:
     """Records statements. The spend query answers with `spent`."""
 
-    def __init__(self, spent: str = "0") -> None:
+    def __init__(self, spent: str = "0", run_spent: str = "0") -> None:
         self.spent = Decimal(spent)
+        self.run_spent = Decimal(run_spent)
         self.statements: list[tuple[str, object]] = []
 
     def execute(self, sql: str, params: object = None) -> FakeCursor:
         self.statements.append((sql, params))
         if "llm_spend_usd" in sql:
             return FakeCursor({"spent": self.spent})
+        if sql == SPENT_IN_RUN_SQL:
+            return FakeCursor({"spent": self.run_spent})
         return FakeCursor(None)
 
     def locked(self) -> bool:
@@ -366,3 +371,64 @@ def test_other_exceptions_propagate_unrecorded() -> None:
     with pytest.raises(KeyError):
         capped.call(cast(Conn, FakeConn()), request(), recorded.append)
     assert recorded == []
+
+
+def output_priced(estimate: str) -> dict[str, ModelPrice]:
+    """A card with free input, so every estimate for max_tokens 4096 is exactly `estimate`."""
+    rate = Decimal(estimate) * 1_000_000 / 4096
+    return {
+        EXTRACT_MODEL: ModelPrice(RateCard(Decimal(0), rate), None, 100_000, Decimal(0), Decimal(0))
+    }
+
+
+@pytest.mark.parametrize(
+    ("cap", "run_id"),
+    [("2.01", 7), ("0", 7), ("NaN", 7), ("1.51", None), ("0", None), ("-1", None)],
+)
+def test_the_constructor_refuses_caps_over_the_ceiling(cap: str, run_id: int | None) -> None:
+    with pytest.raises(ValueError, match="cap_usd"):
+        CappedClient(FakeMessagesAPI(), cap_usd=Decimal(cap), cap_tz="UTC", eval_run_id=run_id)
+
+
+def test_the_constructor_accepts_each_ceiling() -> None:
+    assert CappedClient(FakeMessagesAPI(), cap_usd=Decimal("2.00"), cap_tz="UTC", eval_run_id=1)
+    assert CappedClient(FakeMessagesAPI(), cap_usd=Decimal("1.50"), cap_tz="UTC")
+
+
+def test_run_kind_follows_the_eval_run_id() -> None:
+    assert CappedClient(FakeMessagesAPI(), cap_usd=CAP, cap_tz="UTC").run_kind == "production"
+    eval_client = CappedClient(FakeMessagesAPI(), cap_usd=CAP, cap_tz="UTC", eval_run_id=3)
+    assert eval_client.run_kind == "eval"
+
+
+def _eval_call(run_spent: str, estimate: str, day_spent: str = "0") -> FakeMessagesAPI:
+    api = FakeMessagesAPI(ok_answer())
+    client = CappedClient(
+        api,
+        cap_usd=Decimal("2.00"),
+        cap_tz="UTC",
+        eval_run_id=9,
+        prices=output_priced(estimate),
+    )
+    conn = FakeConn(spent=day_spent, run_spent=run_spent)
+    client.call(cast(Conn, conn), request(), lambda o: None)
+    assert conn.locked()
+    assert (SPENT_IN_RUN_SQL, (9,)) in conn.statements
+    assert not any("llm_spend_usd" in sql for sql, _ in conn.statements)
+    return api
+
+
+def test_eval_mode_holds_the_run_cap_before_any_send() -> None:
+    with pytest.raises(CapReached):
+        _eval_call("1.95", "0.06")
+    assert len(_eval_call("1.95", "0.05").calls) == 1
+
+
+def test_eval_mode_ignores_the_day() -> None:
+    assert len(_eval_call("0", "0.10", day_spent="1.49").calls) == 1
+
+
+def test_the_log_line_names_the_run_kind(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="refinery_watch.llm.client"):
+        _eval_call("0", "0.01")
+    assert "run_kind=eval" in caplog.text

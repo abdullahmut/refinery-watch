@@ -630,14 +630,14 @@ def _rate_limited() -> anthropic.RateLimitError:
     )
 
 
-# Output priced at 1000 USD per million tokens and input free, so each estimate is exactly
-# 4.096 USD and each recorded call 0.3 USD: two calls fit under the cap and the third does not.
+# Output priced at 300 USD per million tokens and input free, so each estimate is exactly
+# 1.2288 USD and each recorded call 0.09 USD: two calls fit under the cap and the third does not.
 DEAR = {
     EXTRACT_MODEL: ModelPrice(
-        RateCard(Decimal(0), Decimal(1000)), None, 100_000, Decimal(0), Decimal(0)
+        RateCard(Decimal(0), Decimal(300)), None, 100_000, Decimal(0), Decimal(0)
     )
 }
-DEAR_CAP = Decimal("4.596")
+DEAR_CAP = Decimal("1.35")
 
 
 def three_documents(conn: Conn, store: FakeStore) -> list[int]:
@@ -697,7 +697,7 @@ def test_cap_reached_on_the_third_document_stops_the_run(conn: Conn) -> None:
     summary = run(conn, client, store)
     assert summary.stopped_by_cap is True
     assert summary.calls == 2
-    assert summary.spent_usd == Decimal("0.600000")
+    assert summary.spent_usd == Decimal("0.180000")
     assert len(api.calls) == 2
     count = conn.execute("SELECT count(*) AS n FROM extraction").fetchone()
     conn.commit()

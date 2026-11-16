@@ -40,7 +40,13 @@ from refinery_watch.extract.resolve import (
 from refinery_watch.extract.review import add_review
 from refinery_watch.extract.schema import ExtractedEvent, ExtractionOutput
 from refinery_watch.extract.validate import Candidate, Rejected, validate_event
-from refinery_watch.llm.client import CallOutcome, CappedClient, CapReached, anthropic_api
+from refinery_watch.llm.client import (
+    CallOutcome,
+    CappedClient,
+    CapReached,
+    RunKind,
+    anthropic_api,
+)
 from refinery_watch.llm.pricing import EXTRACT_TIMEOUT_S
 from refinery_watch.objects import ObjectStoreError, RawReader, S3RawStore
 from refinery_watch.sources.store import RunOutcome, finish_run, start_run
@@ -172,15 +178,15 @@ def _extraction_status(outcome: CallOutcome) -> ExtractionStatus:
 
 
 def _insert_extraction(
-    conn: Conn, raw_document_id: int, job_run_id: int, outcome: CallOutcome
+    conn: Conn, raw_document_id: int, job_run_id: int, outcome: CallOutcome, run_kind: RunKind
 ) -> int:
     """The paid row. Inserted inside the client's call, in the transaction that holds the cap."""
     status = _extraction_status(outcome)
     output = outcome.output.model_dump(mode="json") if status == "ok" and outcome.output else None
     row = conn.execute(
         "INSERT INTO extraction (raw_document_id, job_run_id, model, prompt_version, tokens_in,"
-        " tokens_out, cost_usd, status, raw_output, output, error)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        " tokens_out, cost_usd, status, raw_output, output, error, run_kind)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
         (
             raw_document_id,
             job_run_id,
@@ -193,6 +199,7 @@ def _insert_extraction(
             outcome.raw_output,
             Jsonb(output) if output is not None else None,
             None if status == "ok" else outcome.error or outcome.status,
+            run_kind,
         ),
     ).fetchone()
     return int(require_row(row)["id"])
@@ -355,7 +362,7 @@ def extract_document(
     paid: list[int] = []
 
     def record(outcome: CallOutcome) -> None:
-        paid.append(_insert_extraction(conn, raw_document_id, job_run_id, outcome))
+        paid.append(_insert_extraction(conn, raw_document_id, job_run_id, outcome, client.run_kind))
 
     request = build_request(doc, [refs[h.refinery_id] for h in found])
     try:

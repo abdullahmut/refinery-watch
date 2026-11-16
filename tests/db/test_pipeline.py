@@ -771,3 +771,29 @@ def test_main_fails_on_config_before_any_call(
     assert pipeline.main(["run"]) != 0
     assert touched == []
     assert "PG_HOST" in capsys.readouterr().err
+
+
+def test_a_run_tags_every_extraction_row_production(conn: Conn) -> None:
+    store = FakeStore()
+    three_documents(conn, store)
+    api = FakeMessagesAPI(*(answer(a) for a in ANSWERS))
+    run(conn, CappedClient(api, cap_usd=CAP, cap_tz="UTC"), store)
+    kinds = conn.execute("SELECT DISTINCT run_kind FROM extraction").fetchall()
+    conn.commit()
+    assert [r["run_kind"] for r in kinds] == ["production"]
+
+
+def test_an_eval_client_tags_its_row_eval_and_leaves_the_day_alone(conn: Conn) -> None:
+    job = Job(conn, answer("fire_three_units.json"))
+    job.client = CappedClient(
+        job.api, cap_usd=Decimal("2.00"), cap_tz="UTC", eval_run_id=job.run_id
+    )
+    doc = store_article(conn, job.store, "testville_fire.html")
+    before = job.scalar("SELECT llm_spend_usd(now() - interval '1 day', now() + interval '1 day')")
+    result = job.extract(doc)
+    assert result.extraction_ok
+    kind = job.scalar("SELECT run_kind FROM extraction WHERE raw_document_id = %s", doc)
+    assert kind == "eval"
+    after = job.scalar("SELECT llm_spend_usd(now() - interval '1 day', now() + interval '1 day')")
+    assert after == before
+    assert result.written == 3

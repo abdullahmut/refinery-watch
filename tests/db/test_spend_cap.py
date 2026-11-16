@@ -60,12 +60,22 @@ def add_extraction(
     run_kind: str = "production",
     job_run_id: int | None = None,
 ) -> None:
+    doc = add_document(conn, n)
+    if run_kind == "production":
+        conn.execute(
+            "INSERT INTO extraction (raw_document_id, job_run_id, model, prompt_version,"
+            " called_at, tokens_in, tokens_out, cost_usd, status, output)"
+            " VALUES (%s, %s, 'test-model', 'extract_v1', coalesce(%s, clock_timestamp()), 10, 1,"
+            " %s, 'ok', '{}')",
+            (doc, job_run_id, called_at, Decimal(cost)),
+        )
+        return
     conn.execute(
         "INSERT INTO extraction (raw_document_id, job_run_id, model, prompt_version, called_at,"
         " tokens_in, tokens_out, cost_usd, status, output, run_kind)"
         " VALUES (%s, %s, 'test-model', 'extract_v1', coalesce(%s, clock_timestamp()), 10, 1,"
         " %s, 'ok', '{}', %s)",
-        (add_document(conn, n), job_run_id, called_at, Decimal(cost), run_kind),
+        (doc, job_run_id, called_at, Decimal(cost), run_kind),
     )
 
 
@@ -167,9 +177,10 @@ def test_run_spend_sums_only_eval_rows_of_that_run(db: Conn) -> None:
 
 
 def test_an_eval_call_and_a_production_call_share_the_spend_lock(
-    seeded_schema: str, app_url: str
+    seeded_schema: str, app_url: str, pg_server: str
 ) -> None:
-    a = open_in_schema(app_url, seeded_schema)
+    # The eval side is the owner, as in the golden runner: the app role cannot tag eval.
+    a = open_in_schema(pg_server, seeded_schema)
     b = open_in_schema(app_url, seeded_schema)
     watcher = open_in_schema(app_url, seeded_schema)
     run_id = new_job_run(a, "golden_score")

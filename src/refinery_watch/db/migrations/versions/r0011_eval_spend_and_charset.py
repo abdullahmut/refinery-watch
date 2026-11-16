@@ -2,7 +2,7 @@
 
 from alembic import op
 
-from refinery_watch.db.migrations.params import pin_search_path
+from refinery_watch.db.migrations.params import app_role, pin_search_path, revoke
 
 revision = "0011"
 down_revision = "0010"
@@ -66,6 +66,11 @@ STATEMENTS = [
 ]
 
 PINNED = ("llm_spend_usd(timestamptz, timestamptz)",)
+# Every extraction column but run_kind: only the owner, which runs the golden set, tags eval.
+APP_INSERT_COLUMNS = (
+    "id, raw_document_id, job_run_id, model, prompt_version, called_at, tokens_in, tokens_out,"
+    " cost_usd, status, raw_output, output, error"
+)
 
 
 def upgrade() -> None:
@@ -74,6 +79,8 @@ def upgrade() -> None:
     # CREATE OR REPLACE resets the function's SET clause, so the path is pinned again.
     for statement in pin_search_path(*PINNED):
         op.execute(statement)
+    op.execute(revoke("INSERT", "extraction"))
+    op.execute(f'GRANT INSERT ({APP_INSERT_COLUMNS}) ON extraction TO "{app_role()}"')
 
 
 def downgrade() -> None:

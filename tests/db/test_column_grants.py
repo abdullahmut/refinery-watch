@@ -80,3 +80,14 @@ def test_app_role_cannot_rewrite_a_job_run_start_or_a_review_candidate(app_db: C
     app_db.execute(
         "UPDATE review_item SET resolved_at = now(), resolution = 'dismissed'",
     )
+
+
+def test_the_app_role_inserts_every_extraction_column_but_run_kind(db: Conn) -> None:
+    rows = db.execute(
+        "SELECT a.attname,"
+        " has_column_privilege('refinery_test_app', a.attrelid, a.attnum, 'INSERT') AS can"
+        " FROM pg_attribute a WHERE a.attrelid = 'extraction'::regclass AND a.attnum > 0"
+        " AND NOT a.attisdropped ORDER BY a.attnum"
+    ).fetchall()
+    insertable = {r["attname"] for r in rows if r["can"]}
+    assert {r["attname"] for r in rows} - insertable == {"run_kind"}

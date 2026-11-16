@@ -113,3 +113,16 @@ def test_the_spend_function_stays_pinned_and_closed_to_public(
     assert row is not None
     assert f"search_path=pg_catalog, {session_schema}, pg_temp" in row["proconfig"]
     assert row["pub"] is False
+
+
+def test_the_app_role_cannot_tag_spend_as_eval(app_db: Conn) -> None:
+    doc = add_document(app_db, 903)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), app_db.transaction():
+        add_extraction(app_db, doc, "0.01", "eval")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), app_db.transaction():
+        add_extraction(app_db, doc, "0.01", "production")
+    add_extraction(app_db, doc, "0.01", None)
+    row = app_db.execute(
+        "SELECT run_kind FROM extraction WHERE raw_document_id = %s", (doc,)
+    ).fetchone()
+    assert row == {"run_kind": "production"}

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Final, Literal
 
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from refinery_watch.config import (
@@ -178,34 +179,41 @@ def _extraction_status(outcome: CallOutcome) -> ExtractionStatus:
     return "invalid_output"
 
 
+def _insert_row(conn: Conn, values: Mapping[str, object], run_kind: RunKind) -> int:
+    """Inserts one extraction row. Production rows leave run_kind to its default: the app role
+    may not insert that column."""
+    columns = dict(values)
+    if run_kind == "eval":
+        columns["run_kind"] = run_kind
+    statement = sql.SQL("INSERT INTO extraction ({}) VALUES ({}) RETURNING id").format(
+        sql.SQL(", ").join(sql.Identifier(name) for name in columns),
+        sql.SQL(", ").join(sql.Placeholder() for _ in columns),
+    )
+    row = conn.execute(statement, tuple(columns.values())).fetchone()
+    return int(require_row(row)["id"])
+
+
 def _insert_extraction(
     conn: Conn, raw_document_id: int, job_run_id: int, outcome: CallOutcome, run_kind: RunKind
 ) -> int:
     """The paid row. Inserted inside the client's call, in the transaction that holds the cap."""
     status = _extraction_status(outcome)
     output = outcome.output.model_dump(mode="json") if status == "ok" and outcome.output else None
-    raw_output = strip_nul(outcome.raw_output)
     output = strip_nul(output)
-    row = conn.execute(
-        "INSERT INTO extraction (raw_document_id, job_run_id, model, prompt_version, tokens_in,"
-        " tokens_out, cost_usd, status, raw_output, output, error, run_kind)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
-        (
-            raw_document_id,
-            job_run_id,
-            outcome.model,
-            PROMPT_VERSION,
-            outcome.tokens_in,
-            outcome.tokens_out,
-            outcome.cost_usd,
-            status,
-            raw_output,
-            Jsonb(output) if output is not None else None,
-            None if status == "ok" else outcome.error or outcome.status,
-            run_kind,
-        ),
-    ).fetchone()
-    return int(require_row(row)["id"])
+    values: dict[str, object] = {
+        "raw_document_id": raw_document_id,
+        "job_run_id": job_run_id,
+        "model": outcome.model,
+        "prompt_version": PROMPT_VERSION,
+        "tokens_in": outcome.tokens_in,
+        "tokens_out": outcome.tokens_out,
+        "cost_usd": outcome.cost_usd,
+        "status": status,
+        "raw_output": strip_nul(outcome.raw_output),
+        "output": Jsonb(output) if output is not None else None,
+        "error": None if status == "ok" else outcome.error or outcome.status,
+    }
+    return _insert_row(conn, values, run_kind)
 
 
 def _insert_unrecorded(
@@ -220,23 +228,18 @@ def _insert_unrecorded(
 
     invalid_output keeps the document from being sent and paid for again.
     """
-    row = conn.execute(
-        "INSERT INTO extraction (raw_document_id, job_run_id, model, prompt_version, tokens_in,"
-        " tokens_out, cost_usd, status, error, run_kind)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, 'invalid_output', %s, %s) RETURNING id",
-        (
-            raw_document_id,
-            job_run_id,
-            outcome.model,
-            PROMPT_VERSION,
-            outcome.tokens_in,
-            outcome.tokens_out,
-            outcome.cost_usd,
-            f"record failed: {type(exc).__name__}",
-            run_kind,
-        ),
-    ).fetchone()
-    return int(require_row(row)["id"])
+    values: dict[str, object] = {
+        "raw_document_id": raw_document_id,
+        "job_run_id": job_run_id,
+        "model": outcome.model,
+        "prompt_version": PROMPT_VERSION,
+        "tokens_in": outcome.tokens_in,
+        "tokens_out": outcome.tokens_out,
+        "cost_usd": outcome.cost_usd,
+        "status": "invalid_output",
+        "error": f"record failed: {type(exc).__name__}",
+    }
+    return _insert_row(conn, values, run_kind)
 
 
 def _failed_call_review(outcome: CallOutcome) -> tuple[str, str] | None:

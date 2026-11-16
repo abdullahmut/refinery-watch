@@ -783,7 +783,11 @@ def test_a_run_tags_every_extraction_row_production(conn: Conn) -> None:
     assert [r["run_kind"] for r in kinds] == ["production"]
 
 
-def test_an_eval_client_tags_its_row_eval_and_leaves_the_day_alone(conn: Conn) -> None:
+def test_an_eval_client_tags_its_row_eval_and_leaves_the_day_alone(
+    pg_server: str, seeded_schema: str
+) -> None:
+    # As the owner, the role the golden runner uses: the app role may not tag eval.
+    conn = open_in_schema(pg_server, seeded_schema)
     job = Job(conn, answer("fire_three_units.json"))
     job.client = CappedClient(
         job.api, cap_usd=Decimal("2.00"), cap_tz="UTC", eval_run_id=job.run_id
@@ -797,6 +801,7 @@ def test_an_eval_client_tags_its_row_eval_and_leaves_the_day_alone(conn: Conn) -
     after = job.scalar("SELECT llm_spend_usd(now() - interval '1 day', now() + interval '1 day')")
     assert after == before
     assert result.written == 3
+    conn.close()
 
 
 def _fire_again_with(edit: Any) -> dict[str, Any]:

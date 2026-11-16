@@ -14,7 +14,7 @@ SHA_B = "b" * 64
 GRANTS = {
     "job_run": {"SELECT", "INSERT"},
     "raw_document": {"SELECT", "INSERT"},
-    "extraction": {"SELECT", "INSERT"},
+    "extraction": {"SELECT"},
     "review_item": {"SELECT", "INSERT"},
 }
 

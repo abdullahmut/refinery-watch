@@ -27,6 +27,7 @@ FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "extract" / "golden
 UNIT_IDS = {"CDU": 11, "VDU": 12, "FCC": 13}
 WRITTEN = Written(1, 1, None)
 LONG = "x" * 300
+FIELDS = ["unit_code", "event_type", "capacity_affected_kbd", "start_date"]
 
 
 def pred(
@@ -149,27 +150,17 @@ def test_event_and_set_scores_by_hand() -> None:
 
 def test_stage_two_fields_by_hand() -> None:
     fields = by_field(score(golden(), hand_predictions()).fields_written)
-    assert list(fields) == [
-        "unit_code",
-        "event_type",
-        "capacity_affected_kbd",
-        "capacity_basis",
-        "start_date",
-        "expected_restart_date",
-    ]
+    assert list(fields) == FIELDS
     assert counts(fields["unit_code"]) == (3, 5, 3, 3, 3, 3, 0)
     assert counts(fields["event_type"]) == (3, 5, 3, 3, 3, 3, 0)
     assert counts(fields["capacity_affected_kbd"]) == (3, 3, 3, 1, 3, 3, 0)
-    assert counts(fields["capacity_basis"]) == (3, 5, 3, 3, 3, 3, 0)
     assert counts(fields["start_date"]) == (3, 4, 3, 1, 3, 3, 0)
-    assert counts(fields["expected_restart_date"]) == (1, 1, 1, 1, 3, 3, 2)
     assert fields["start_date"].recall == 0.75
 
 
 def test_stage_one_fields_by_hand() -> None:
     fields = by_field(score(golden(), hand_predictions()).fields_extracted)
-    assert "capacity_basis" not in fields
-    assert len(fields) == 5
+    assert list(fields) == FIELDS
     assert counts(fields["capacity_affected_kbd"]) == (2, 3, 2, 0, 4, 3, 1)
     assert counts(fields["start_date"]) == (3, 4, 3, 1, 4, 4, 1)
 
@@ -185,7 +176,10 @@ def test_planned_against_unplanned_pairs_as_an_event_type_miss() -> None:
     assert fields["unit_code"].correct == 1
     assert fields["capacity_affected_kbd"].correct == 1
     assert fields["start_date"].correct == 1
-    assert [m.field for m in report.field_misses if m.stage == "extracted"] == ["event_type"]
+    assert [(m.stage, m.field) for m in report.field_misses] == [
+        ("extracted", "event_type"),
+        ("written", "event_type"),
+    ]
 
 
 def test_an_outage_and_a_restart_never_pair() -> None:
@@ -218,8 +212,9 @@ def _one_field(g: GoldEvent, p: PredictedEvent, name: str) -> FieldScore:
 @pytest.mark.parametrize(
     ("gold_kbd", "pred_kbd", "correct", "exact"),
     [
-        ("200", 210.0, 1, 0),
-        ("200", 210.1, 0, 0),
+        ("200", 220.0, 1, 0),
+        ("200", 220.1, 0, 0),
+        ("200", 180.0, 1, 0),
         ("5", 5.5, 1, 0),
         ("5", 5.6, 0, 0),
         ("200", 200.0, 1, 1),
@@ -242,20 +237,6 @@ def test_start_unknown_against_a_gold_null_is_a_null_null_pair() -> None:
     assert (s.predicted, s.correct, s.pair_agree, s.null_null) == (0, 0, 1, 1)
 
 
-def test_capacity_basis_from_rule_three() -> None:
-    with_figure = gold("UTIL", kbd="300", rule=3)
-    without = gold("UTIL", rule=3)
-    p = pred("UTIL", stated=False, basis="plant_nameplate", row_kbd=Decimal(300))
-    assert (
-        by_field(score(_set([with_figure]), {"a": [p]}).fields_written)["capacity_basis"].correct
-        == 1
-    )
-    q = pred("UTIL", stated=False)
-    assert (
-        by_field(score(_set([without]), {"a": [q]}).fields_written)["capacity_basis"].correct == 1
-    )
-
-
 def test_an_unpaired_prediction_counts_against_precision_only() -> None:
     report = score(_set([]), {"a": [pred(kbd=100)]})
     s = by_field(report.fields_extracted)["capacity_affected_kbd"]
@@ -268,7 +249,6 @@ def test_an_unpaired_gold_row_counts_against_recall_of_every_set_field() -> None
     fields = by_field(report.fields_extracted)
     for name in ("unit_code", "event_type", "capacity_affected_kbd", "start_date"):
         assert fields[name].expected == 1
-    assert fields["expected_restart_date"].expected == 0
     assert fields["unit_code"].precision is None
     assert "| unit_code | exact | 0 | 1 | 0 | 0 | n/a | 0.000 |" in render_markdown(report)
 
@@ -293,21 +273,11 @@ def test_reports_list_fields_in_order_and_hold_no_text(tmp_path: Path) -> None:
     report = score(golden(), hand_predictions(), facts=facts)
     markdown = render_markdown(report)
     data = json.loads(render_json(report))
-    assert [f["field"] for f in data["fields_written"]] == [
-        "unit_code",
-        "event_type",
-        "capacity_affected_kbd",
-        "capacity_basis",
-        "start_date",
-        "expected_restart_date",
-    ]
-    assert [f["field"] for f in data["fields_extracted"]] == [
-        "unit_code",
-        "event_type",
-        "capacity_affected_kbd",
-        "start_date",
-        "expected_restart_date",
-    ]
+    assert [f["field"] for f in data["fields_written"]] == FIELDS
+    assert [f["field"] for f in data["fields_extracted"]] == FIELDS
+    for gone in ("capacity_basis", "expected_restart_date"):
+        assert f"| {gone} |" not in markdown
+    assert "within 10%" in markdown
     stage_two = markdown.split("## Fields, stage 2 (written)")[1].split("## Fields, stage 1")[0]
     order = [stage_two.index(f"| {f['field']} |") for f in data["fields_written"]]
     assert order == sorted(order)

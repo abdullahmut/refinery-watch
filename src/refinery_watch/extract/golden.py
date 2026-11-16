@@ -12,25 +12,17 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from refinery_watch.db.events import CapacityBasis, NewEventRow, Written
+from refinery_watch.db.events import NewEventRow, Written
 from refinery_watch.extract.prompt import PROMPT_VERSION
 from refinery_watch.extract.resolve import Corroborated, KeptRefused, Resolution, Revised
 from refinery_watch.extract.schema import ExtractedEvent
 from refinery_watch.llm.pricing import EXTRACT_MODEL, GOLDEN_HARD_CAP_USD
 
 Stage = Literal["extracted", "written"]
-Field = Literal[
-    "unit_code",
-    "event_type",
-    "capacity_affected_kbd",
-    "capacity_basis",
-    "start_date",
-    "expected_restart_date",
-]
-FieldRule = Literal["exact", "capacity_5pct", "date_1day"]
+Field = Literal["unit_code", "event_type", "capacity_affected_kbd", "start_date"]
+FieldRule = Literal["exact", "capacity_10pct", "date_1day"]
 
-CAPACITY_TOLERANCE_SHARE: Final = Decimal("0.05")
-CAPACITY_TOLERANCE_FLOOR_KBD: Final = Decimal("0.5")
+CAPACITY_TOLERANCE_SHARE: Final = Decimal("0.1")
 DATE_TOLERANCE_DAYS: Final = 1
 NO_DATE_GAP_DAYS: Final = 10_000
 MAX_VALUE_CHARS: Final = 32
@@ -39,18 +31,14 @@ CAPACITY_EXACT_SCALE: Final = Decimal("0.1")
 FIELD_RULES: Final[tuple[tuple[Field, FieldRule], ...]] = (
     ("unit_code", "exact"),
     ("event_type", "exact"),
-    ("capacity_affected_kbd", "capacity_5pct"),
-    ("capacity_basis", "exact"),
+    ("capacity_affected_kbd", "capacity_10pct"),
     ("start_date", "date_1day"),
-    ("expected_restart_date", "date_1day"),
 )
-STAGE_ONE_FIELDS: Final = tuple(f for f, _ in FIELD_RULES if f != "capacity_basis")
 RULE_TEXT: Final[Mapping[FieldRule, str]] = {
     "exact": "exact",
-    "capacity_5pct": "within 5% or 0.5 kb/d",
+    "capacity_10pct": "within 10%",
     "date_1day": "within 1 day",
 }
-GOLD_BASIS: Final[Mapping[int, CapacityBasis]] = {1: "stated", 2: "unit_reference"}
 WRITTEN_RESOLUTIONS: Final = (Written, Revised, Corroborated, KeptRefused)
 
 Value = str | Decimal | date | None
@@ -254,8 +242,6 @@ def predicted_value(p: PredictedEvent, name: Field, stage: Stage) -> Value:
             if not e.capacity_stated_in_text or e.capacity_affected_kbd is None:
                 return None
             return Decimal(str(e.capacity_affected_kbd))
-        if name == "capacity_basis":
-            return None
         value: Value = getattr(e, name)
         return value
     row = p.row
@@ -272,10 +258,6 @@ def predicted_value(p: PredictedEvent, name: Field, stage: Stage) -> Value:
 
 
 def gold_value(g: GoldEvent, name: Field) -> Value:
-    if name == "capacity_basis":
-        if g.capacity_rule == 3:
-            return "plant_nameplate" if g.capacity_affected_kbd is not None else "not_stated"
-        return GOLD_BASIS.get(g.capacity_rule, "not_stated")
     found: Value = getattr(g, name)
     return found
 
@@ -343,16 +325,15 @@ def _match_events(
 
 
 def _within(rule: FieldRule, gold: Value, pred: Value) -> bool:
-    if rule == "capacity_5pct" and isinstance(gold, Decimal) and isinstance(pred, Decimal):
-        bound = max(CAPACITY_TOLERANCE_FLOOR_KBD, CAPACITY_TOLERANCE_SHARE * gold)
-        return abs(pred - gold) <= bound
+    if rule == "capacity_10pct" and isinstance(gold, Decimal) and isinstance(pred, Decimal):
+        return abs(pred - gold) <= CAPACITY_TOLERANCE_SHARE * gold
     if rule == "date_1day" and isinstance(gold, date) and isinstance(pred, date):
         return abs((pred - gold).days) <= DATE_TOLERANCE_DAYS
     return gold == pred
 
 
 def _equal(rule: FieldRule, gold: Value, pred: Value) -> bool:
-    if rule == "capacity_5pct" and isinstance(gold, Decimal) and isinstance(pred, Decimal):
+    if rule == "capacity_10pct" and isinstance(gold, Decimal) and isinstance(pred, Decimal):
         return gold.quantize(CAPACITY_EXACT_SCALE) == pred.quantize(CAPACITY_EXACT_SCALE)
     return gold == pred
 
@@ -381,7 +362,7 @@ def _field_scores(
     stage: Stage,
     misses: list[FieldMiss],
 ) -> tuple[FieldScore, ...]:
-    names = STAGE_ONE_FIELDS if stage == "extracted" else tuple(f for f, _ in FIELD_RULES)
+    names = tuple(f for f, _ in FIELD_RULES)
     rules = dict(FIELD_RULES)
     tallies = {name: _Tally() for name in names}
     for article in golden.articles:

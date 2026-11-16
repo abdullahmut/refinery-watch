@@ -4,6 +4,9 @@ Date: 2026-11-11
 
 Status: the cap day boundary is provisional (UTC) until the operator chooses.
 
+Amended: 2026-11-16. The owner decided that the golden eval has its own cap and does not count
+against the daily cap. See the last section.
+
 ## Context
 
 The system has a hard cap of 1.50 USD a day on model calls, enforced in code. Spend is recorded on
@@ -48,3 +51,25 @@ or two are refused early, by the gap between the estimate and the real cost, und
 crash between the response and the commit loses that one call's cost from the count; the workspace
 spend limit at Anthropic is the backstop. To undo, remove the lock and the estimate and check after
 each call.
+
+## Amendment 2026-11-16: the golden eval budget
+
+The owner decided that the golden eval (record 023) has its own hard cap of 2.00 USD per run, and
+that its spend does not count against the 1.50 USD daily cap. Its spend is still logged in the same
+place as all other spend, tagged as eval. The daily cap stays a hard cap in code for every
+production call.
+
+- `extraction` gains `run_kind`, `production` or `eval`, set at insert and never changed. The
+  default is `production`, so a row written without a tag counts against the daily cap. Rows that
+  existed before the change were all production calls.
+- `llm_spend` gains a `run_kind` column. `llm_spend_usd`, which the daily check reads, sums only
+  `production` rows. Eval rows are logged but never block a production call.
+- The client takes an eval run id. With one, it checks this run's eval spend plus the call's
+  bound against the run cap, under the same lock, and tags its rows `eval`. Without one, it checks
+  today's production spend against the daily cap, as before. The run cap can never be set above
+  2.00 and the daily cap never above 1.50. Both refuse at the constructor.
+- A golden run also writes one summary row to `golden_run` in the main local schema. `llm_spend`
+  lists it with purpose `golden_eval` and run kind `eval` (record 023).
+
+The workspace spend limit at Anthropic now has to allow one day of production plus any eval runs.
+To undo, drop the run id and go back to one daily check over every row.

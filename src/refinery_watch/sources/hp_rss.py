@@ -161,6 +161,7 @@ def run(
                 fetched_at=fetched.result.fetched_at,
                 published=published,
                 prefilter_terms=tuple(matcher(item.title + "\n" + page.text)),
+                charset=fetched.charset,
             ),
         )
         if isinstance(result, Stored):

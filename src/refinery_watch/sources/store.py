@@ -45,6 +45,7 @@ class NewDocument:
     fetched_at: datetime
     published: Published | None
     prefilter_terms: tuple[str, ...]
+    charset: str | None = None
 
 
 def _returned_row(row: DictRow | None) -> DictRow:
@@ -112,8 +113,8 @@ def store_document(
             row = conn.execute(
                 "INSERT INTO raw_document (source_id, job_run_id, url, content_sha256,"
                 " object_key, content_type, headline, body_chars, fetched_at, published_at,"
-                " published_tz, prefilter_passed, prefilter_terms)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                " published_tz, prefilter_passed, prefilter_terms, charset)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
                 (
                     doc.source_id,
                     job_run_id,
@@ -128,6 +129,7 @@ def store_document(
                     published.tz if published else None,
                     len(terms) > 0,
                     terms,
+                    doc.charset,
                 ),
             ).fetchone()
             new_id = int(_returned_row(row)["id"])

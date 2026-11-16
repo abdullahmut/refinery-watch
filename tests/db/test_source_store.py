@@ -200,3 +200,11 @@ def test_a_csv_document_is_stored_with_a_csv_key(app: Conn, run_id: int) -> None
     assert result.object_key.endswith(f"{doc.content_sha256}.csv")
     assert store.types[result.object_key] == "text/csv"
     assert one_row(app, doc.content_sha256)["object_key"] == result.object_key
+
+
+def test_store_writes_the_given_charset_and_null_without_one(app: Conn, run_id: int) -> None:
+    with_codec = replace(make_doc("codec"), charset="cp1252")
+    store_document(app, FakeStore(), run_id, with_codec)
+    store_document(app, FakeStore(), run_id, make_doc("plain"))
+    assert one_row(app, sha_of("codec"))["charset"] == "cp1252"
+    assert one_row(app, sha_of("plain"))["charset"] is None

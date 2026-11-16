@@ -182,3 +182,23 @@ def test_headline_falls_back_to_the_lead_title(app: Conn) -> None:
     assert row is not None
     assert row["headline"] == "Lead title"
     assert row["prefilter_passed"] is True
+
+
+CP1252_PAGE = (
+    b'<html><head><meta property="article:published_time" content="2026-11-10T10:00:00Z">'
+    b"<title>Testville unit shut</title></head><body><article><p>Test Oil Co"
+    + bytes([0x92])
+    + b"s crude unit at Testville was shut on Tuesday after a fire.</p></article></body></html>"
+)
+
+
+def test_a_header_only_charset_is_stored_with_the_document(app: Conn) -> None:
+    page = httpx.Response(
+        200, content=CP1252_PAGE, headers={"content-type": "text/html; charset=windows-1252"}
+    )
+    feed = lead_list("https://news.example.com/cp1252")
+    fetcher, _, _ = make_fetcher(site(feed, {"news.example.com/cp1252": page}))
+    outcome = go(app, fetcher, FakeStore())
+    assert outcome.rows_out == 1, outcome.note
+    row = app.execute("SELECT charset FROM raw_document").fetchone()
+    assert row == {"charset": "cp1252"}

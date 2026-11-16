@@ -301,9 +301,12 @@ def test_parse_max_usd_defaults_and_accepts() -> None:
     assert parse_max_usd(None) == Decimal("2.00")
     assert parse_max_usd("2.00") == Decimal("2.00")
     assert parse_max_usd("0.10") == Decimal("0.10")
+    assert parse_max_usd("0.000001") == Decimal("0.000001")
 
 
-@pytest.mark.parametrize("text", ["2.01", "2.000001", "0", "-1", "abc", "NaN", "Infinity"])
+@pytest.mark.parametrize(
+    "text", ["2.01", "2.000001", "0", "-1", "abc", "NaN", "Infinity", "0.0000001", "1.0000000"]
+)
 def test_parse_max_usd_refuses(text: str) -> None:
     with pytest.raises(MaxUsdRefused, match=r"2[.]00"):
         parse_max_usd(text)

@@ -688,20 +688,35 @@ class GoldenRefused(RuntimeError):  # noqa: N818
         self.exit_code = exit_code
 
 
+MAX_USD_PLACES: Final = 6
+
+
+def _refused() -> MaxUsdRefused:
+    return MaxUsdRefused(
+        f"--max-usd must be a decimal above 0 and at most {GOLDEN_HARD_CAP_USD} USD,"
+        f" with at most {MAX_USD_PLACES} decimal places"
+    )
+
+
+def check_max_usd(value: Decimal) -> Decimal:
+    """Finite, above 0, at most GOLDEN_HARD_CAP_USD, and no finer than the cost column."""
+    if not value.is_finite() or not Decimal(0) < value <= GOLDEN_HARD_CAP_USD:
+        raise _refused()
+    exponent = value.as_tuple().exponent
+    if isinstance(exponent, int) and exponent < -MAX_USD_PLACES:
+        raise _refused()
+    return value
+
+
 def parse_max_usd(text: str | None) -> Decimal:
     """None gives GOLDEN_HARD_CAP_USD. Nothing can raise the ceiling."""
     if text is None:
         return GOLDEN_HARD_CAP_USD
-    refused = MaxUsdRefused(
-        f"--max-usd must be a decimal above 0 and at most {GOLDEN_HARD_CAP_USD} USD"
-    )
     try:
         value = Decimal(text.strip())
     except InvalidOperation:
-        raise refused from None
-    if not value.is_finite() or not Decimal(0) < value <= GOLDEN_HARD_CAP_USD:
-        raise refused
-    return value
+        raise _refused() from None
+    return check_max_usd(value)
 
 
 def require_loopback(url: str) -> None:
@@ -1096,6 +1111,10 @@ def run_golden(
     prices None means PRICES when live and ZERO_PRICES in replay. api None means the SDK in
     live mode. The cap is max_usd, held per run, apart from the daily production cap.
     """
+    try:
+        check_max_usd(max_usd)
+    except MaxUsdRefused as exc:
+        raise GoldenRefused(str(exc), 2) from None
     require_loopback(database_url)
     if live == (replay_dir is not None):
         raise GoldenRefused("give exactly one of --live and --replay", 2)

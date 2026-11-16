@@ -222,3 +222,21 @@ def test_a_non_loopback_url_is_refused_before_connecting(
         with pytest.raises(GoldenRefused) as info:
             replay(url, pages, tmp_path / "out", "public")
         assert info.value.exit_code == 2
+
+
+@pytest.mark.parametrize("bad", ["2.01", "0", "-1", "NaN", "0.0000001"])
+def test_run_golden_checks_max_usd_before_any_schema(
+    pg_server: str,
+    fresh_schema: str,
+    pages: Path,
+    tmp_path: Path,
+    refineries: None,
+    clean: None,
+    bad: str,
+) -> None:
+    before = golden_schemas(pg_server)
+    with pytest.raises(GoldenRefused) as info:
+        replay(pg_server, pages, tmp_path / "out", fresh_schema, max_usd=Decimal(bad))
+    assert info.value.exit_code == 2
+    assert golden_schemas(pg_server) == before
+    assert log_rows(pg_server, fresh_schema) == []

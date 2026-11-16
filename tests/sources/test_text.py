@@ -215,3 +215,9 @@ def test_decode_html_is_the_text_half_on_every_fixture() -> None:
         body = path.read_bytes()
         for charset in (None, "utf-8", "windows-1252"):
             assert decode_html(body, charset) == decode_html_with_codec(body, charset)[0]
+
+
+def test_page_text_drops_nul_characters() -> None:
+    page = page_text("<html><body><p>Testville" + chr(0) + " shut.</p></body></html>")
+    assert chr(0) not in page.text
+    assert page.text == "Testville shut."

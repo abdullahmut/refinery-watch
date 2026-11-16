@@ -2,7 +2,7 @@ import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -26,6 +26,7 @@ from refinery_watch.extract.golden import (
 )
 from refinery_watch.extract.resolve import Corroborated, KeptRefused, Resolution
 from refinery_watch.extract.schema import ExtractedEvent
+from refinery_watch.llm.client import CallOutcome
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "extract" / "golden_invented.json"
 UNIT_IDS = {"CDU": 11, "VDU": 12, "FCC": 13}
@@ -355,3 +356,17 @@ def test_a_non_loopback_database_is_refused_before_the_run(
     monkeypatch.setattr(golden_module, "run_golden", lambda *a, **k: ran.append("run"))
     assert golden_module.main(["--replay", "somewhere"]) == 2
     assert ran == []
+
+
+def test_a_failed_outcome_save_is_logged_not_raised(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    blocked = tmp_path / "a-file"
+    blocked.write_text("x", encoding="utf-8")
+    client = golden_module.GoldenClient(
+        cast(Any, object()), cap_usd=Decimal("2.00"), eval_run_id=1, prices={}, save_dir=blocked
+    )
+    client.article = "g901"
+    outcome = CallOutcome("ok", "m", 1, 1, Decimal(0), False, None, None, None, None)
+    client._save(outcome)
+    assert "could not save the outcome for g901" in caplog.text

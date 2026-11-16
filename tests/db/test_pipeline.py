@@ -797,3 +797,52 @@ def test_an_eval_client_tags_its_row_eval_and_leaves_the_day_alone(conn: Conn) -
     after = job.scalar("SELECT llm_spend_usd(now() - interval '1 day', now() + interval '1 day')")
     assert after == before
     assert result.written == 3
+
+
+def _fire_again_with(edit: Any) -> dict[str, Any]:
+    saved: dict[str, Any] = json.loads((RESPONSES / "fire_again.json").read_text(encoding="utf-8"))
+    output = saved.pop("output")
+    edit(output["events"][0])
+    return response(json.dumps(output), **saved)
+
+
+def test_a_paid_reply_holding_nul_is_still_recorded(conn: Conn) -> None:
+    job = Job(conn, _fire_again_with(lambda e: e.update(cause="fire" + chr(0))))
+    doc = store_article(conn, job.store, "testville_fire_again.html")
+    result = job.extract(doc)
+    assert result.extraction_ok
+    paid = job.scalar("SELECT count(*) FROM extraction WHERE raw_document_id = %s", doc)
+    assert paid == 1
+    cause = job.scalar("SELECT cause FROM outage_event")
+    assert cause == "fire"
+    assert pending_documents(conn, PROMPT_VERSION, 50) == []
+    conn.commit()
+
+
+def test_a_failed_record_still_leaves_one_paid_row(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = Job(conn, answer("fire_again.json"))
+    doc = store_article(conn, job.store, "testville_fire_again.html")
+
+    def broken(*args: object, **kwargs: object) -> int:
+        raise ValueError("insert refused")
+
+    monkeypatch.setattr(pipeline, "_insert_extraction", broken)
+    result = job.extract(doc)
+    row = conn.execute(
+        "SELECT status, cost_usd, tokens_in, raw_output, output, error FROM extraction"
+        " WHERE raw_document_id = %s",
+        (doc,),
+    ).fetchone()
+    conn.commit()
+    assert row is not None
+    assert row["status"] == "invalid_output"
+    assert row["cost_usd"] > 0
+    assert row["tokens_in"] == 1500
+    assert (row["raw_output"], row["output"]) == (None, None)
+    assert row["error"] == "record failed: ValueError"
+    assert result.cost_usd == row["cost_usd"]
+    assert job.reviews() == [("invalid_output", "record failed: ValueError")]
+    assert pending_documents(conn, PROMPT_VERSION, 50) == []
+    conn.commit()

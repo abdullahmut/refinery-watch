@@ -829,19 +829,29 @@ class GoldenClient(CappedClient):
         self.bound: int | None = None
 
     def call(
-        self, conn: Conn, request: LlmRequest, record: Callable[[CallOutcome], None]
+        self,
+        conn: Conn,
+        request: LlmRequest,
+        record: Callable[[CallOutcome], None],
+        *,
+        fallback: Callable[[CallOutcome, Exception], None] | None = None,
     ) -> CallOutcome:
         if self.bound is not None and request_bytes(request) > self.bound:
             log.warning("article %s request is over its estimate allowance", self.article)
+        outcome = super().call(conn, request, record, fallback=fallback)
+        self._save(outcome)
+        return outcome
 
-        def record_and_save(outcome: CallOutcome) -> None:
-            record(outcome)
-            if self.save_dir is not None and self.article is not None:
-                self.save_dir.mkdir(parents=True, exist_ok=True)
-                path = self.save_dir / f"{self.article}.json"
-                path.write_text(json.dumps(outcome_json(outcome), indent=2), encoding="utf-8")
-
-        return super().call(conn, request, record_and_save)
+    def _save(self, outcome: CallOutcome) -> None:
+        """Saves the outcome for replay. A failed write is logged, never fatal to the paid row."""
+        if self.save_dir is None or self.article is None:
+            return
+        try:
+            self.save_dir.mkdir(parents=True, exist_ok=True)
+            path = self.save_dir / f"{self.article}.json"
+            path.write_text(json.dumps(outcome_json(outcome), indent=2), encoding="utf-8")
+        except OSError as exc:
+            log.warning("could not save the outcome for %s: %s", self.article, type(exc).__name__)
 
 
 def _admin(url: str) -> psycopg.Connection[DictRow]:

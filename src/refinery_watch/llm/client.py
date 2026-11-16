@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Final, Literal, Protocol, cast
 
 import anthropic
 from anthropic.types import Message
@@ -28,6 +28,8 @@ from refinery_watch.llm.pricing import (
 from refinery_watch.llm.spend import cap_allows, lock_spend, spent_in_run_usd, spent_today_usd
 
 log = logging.getLogger(__name__)
+
+NUL: Final = chr(0)
 
 Purpose = Literal["extraction", "note_summary"]
 CallStatus = Literal["ok", "refused", "truncated", "api_error", "timeout"]
@@ -89,15 +91,26 @@ def request_bytes(request: LlmRequest) -> int:
 
 def _text(response: Message) -> str | None:
     texts = [block.text for block in response.content if block.type == "text"]
-    return "".join(texts) if texts else None
+    return "".join(texts).replace(NUL, "") if texts else None
+
+
+def strip_nul[T](value: T) -> T:
+    """NUL characters removed from every string, at any depth. Postgres text cannot hold one."""
+    if isinstance(value, str):
+        return cast(T, value.replace(NUL, ""))
+    if isinstance(value, list):
+        return cast(T, [strip_nul(v) for v in value])
+    if isinstance(value, dict):
+        return cast(T, {strip_nul(k): strip_nul(v) for k, v in value.items()})
+    return value
 
 
 def _validated(output_format: type[BaseModel], text: str | None) -> BaseModel | None:
     if text is None:
         return None
     try:
-        return output_format.model_validate_json(text)
-    except ValidationError:
+        return output_format.model_validate(strip_nul(json.loads(text)))
+    except (ValueError, ValidationError):
         return None
 
 
@@ -142,11 +155,18 @@ class CappedClient:
         return estimate_usd(request_bytes(request), request.max_tokens, price)
 
     def call(
-        self, conn: Conn, request: LlmRequest, record: Callable[[CallOutcome], None]
+        self,
+        conn: Conn,
+        request: LlmRequest,
+        record: Callable[[CallOutcome], None],
+        *,
+        fallback: Callable[[CallOutcome, Exception], None] | None = None,
     ) -> CallOutcome:
         """Checks the cap, sends one request and records its cost, all on the caller's transaction.
 
-        The caller commits after this returns. The spend lock is held until then.
+        record runs in a savepoint. If it raises, fallback records the paid call another way,
+        still under the spend lock; with no fallback the error propagates. The caller commits
+        after this returns. The spend lock is held until then.
         """
         price = price_for(request.model, self._prices)
         lock_spend(conn)
@@ -158,7 +178,15 @@ class CappedClient:
         if not cap_allows(spent, estimate, self._cap):
             raise CapReached(spent, estimate, self._cap)
         outcome = self._send(request, price)
-        record(outcome)
+        try:
+            with conn.transaction():
+                record(outcome)
+        except Exception as exc:
+            if fallback is None:
+                raise
+            log.warning("recording the call failed: %s", type(exc).__name__)
+            with conn.transaction():
+                fallback(outcome, exc)
         log.info(
             "llm call purpose=%s run_kind=%s model=%s tokens_in=%d tokens_out=%d cost_usd=%s"
             " status=%s",
@@ -183,7 +211,11 @@ class CappedClient:
             return self._estimated(request, price, "timeout")
         except anthropic.APIConnectionError:
             return self._estimated(request, price, "connection error")
-        return self._outcome(request, response, price)
+        try:
+            return self._outcome(request, response, price)
+        except Exception as exc:
+            # A 200 the SDK could not read as a message: the work may be done, so charge it.
+            return self._estimated(request, price, f"unreadable response {type(exc).__name__}")
 
     def _not_billed(self, request: LlmRequest, error: str) -> CallOutcome:
         return CallOutcome(

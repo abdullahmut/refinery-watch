@@ -273,8 +273,9 @@ def _first_date(candidates: list[str]) -> Published | None:
 
 
 def page_text(html: str) -> PageText:
+    """NUL characters are dropped first: Postgres text cannot store them."""
     parser = _Extractor()
-    parser.feed(html)
+    parser.feed(html.replace(chr(0), ""))
     parser.close()
     chosen = parser.body
     if parser.article_seen and parser.article.lines:

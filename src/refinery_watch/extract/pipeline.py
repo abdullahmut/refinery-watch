@@ -46,6 +46,7 @@ from refinery_watch.llm.client import (
     CapReached,
     RunKind,
     anthropic_api,
+    strip_nul,
 )
 from refinery_watch.llm.pricing import EXTRACT_TIMEOUT_S
 from refinery_watch.objects import ObjectStoreError, RawReader, S3RawStore
@@ -183,6 +184,8 @@ def _insert_extraction(
     """The paid row. Inserted inside the client's call, in the transaction that holds the cap."""
     status = _extraction_status(outcome)
     output = outcome.output.model_dump(mode="json") if status == "ok" and outcome.output else None
+    raw_output = strip_nul(outcome.raw_output)
+    output = strip_nul(output)
     row = conn.execute(
         "INSERT INTO extraction (raw_document_id, job_run_id, model, prompt_version, tokens_in,"
         " tokens_out, cost_usd, status, raw_output, output, error, run_kind)"
@@ -196,9 +199,40 @@ def _insert_extraction(
             outcome.tokens_out,
             outcome.cost_usd,
             status,
-            outcome.raw_output,
+            raw_output,
             Jsonb(output) if output is not None else None,
             None if status == "ok" else outcome.error or outcome.status,
+            run_kind,
+        ),
+    ).fetchone()
+    return int(require_row(row)["id"])
+
+
+def _insert_unrecorded(
+    conn: Conn,
+    raw_document_id: int,
+    job_run_id: int,
+    outcome: CallOutcome,
+    run_kind: RunKind,
+    exc: Exception,
+) -> int:
+    """A paid row for a call whose own row failed to insert: its tokens and cost, no output.
+
+    invalid_output keeps the document from being sent and paid for again.
+    """
+    row = conn.execute(
+        "INSERT INTO extraction (raw_document_id, job_run_id, model, prompt_version, tokens_in,"
+        " tokens_out, cost_usd, status, error, run_kind)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, 'invalid_output', %s, %s) RETURNING id",
+        (
+            raw_document_id,
+            job_run_id,
+            outcome.model,
+            PROMPT_VERSION,
+            outcome.tokens_in,
+            outcome.tokens_out,
+            outcome.cost_usd,
+            f"record failed: {type(exc).__name__}",
             run_kind,
         ),
     ).fetchone()
@@ -360,21 +394,28 @@ def extract_document(
         return result
     hits = {h.refinery_id: h for h in found}
     paid: list[int] = []
+    unrecorded: list[str] = []
 
     def record(outcome: CallOutcome) -> None:
         paid.append(_insert_extraction(conn, raw_document_id, job_run_id, outcome, client.run_kind))
 
+    def fallback(outcome: CallOutcome, exc: Exception) -> None:
+        paid.append(
+            _insert_unrecorded(conn, raw_document_id, job_run_id, outcome, client.run_kind, exc)
+        )
+        unrecorded.append(f"record failed: {type(exc).__name__}")
+
     request = build_request(doc, [refs[h.refinery_id] for h in found])
     try:
-        outcome = client.call(conn, request, record)
+        outcome = client.call(conn, request, record, fallback=fallback)
     except BaseException:
         conn.rollback()
         raise
     conn.commit()
     result.called = True
     result.cost_usd = outcome.cost_usd
-    extraction_id = paid[0]
-    failed = _failed_call_review(outcome)
+    extraction_id = paid[-1]
+    failed = ("invalid_output", unrecorded[0]) if unrecorded else _failed_call_review(outcome)
     if failed is not None:
         _review(conn, result, raw_document_id, extraction_id, {}, failed[0], failed[1])
         conn.commit()

@@ -1,4 +1,6 @@
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
@@ -6,6 +8,7 @@ from typing import Any, cast
 import anthropic
 import httpx2
 import pytest
+from anthropic.types import Message
 from pydantic import BaseModel, ConfigDict
 from tests.llm.fake_api import FakeMessagesAPI, response
 
@@ -67,6 +70,11 @@ class FakeConn:
         if sql == SPENT_IN_RUN_SQL:
             return FakeCursor({"spent": self.run_spent})
         return FakeCursor(None)
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        self.statements.append(("SAVEPOINT", None))
+        yield
 
     def locked(self) -> bool:
         return any(
@@ -432,3 +440,56 @@ def test_the_log_line_names_the_run_kind(caplog: pytest.LogCaptureFixture) -> No
     with caplog.at_level(logging.INFO, logger="refinery_watch.llm.client"):
         _eval_call("0", "0.01")
     assert "run_kind=eval" in caplog.text
+
+
+class StubAPI:
+    """Answers create with whatever it was given, unvalidated."""
+
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+
+    def create(self, **kwargs: object) -> Any:
+        return self.answer
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "not json",
+        Message.model_construct(content=[], stop_reason="end_turn", model=EXTRACT_MODEL),
+    ],
+)
+def test_an_unreadable_200_is_charged_at_the_estimate(answer: object) -> None:
+    capped = CappedClient(cast(Any, StubAPI(answer)), cap_usd=CAP, cap_tz="UTC")
+    recorded: list[CallOutcome] = []
+    outcome = capped.call(cast(Conn, FakeConn()), request(), recorded.append)
+    assert recorded == [outcome]
+    assert outcome.status == "timeout"
+    assert outcome.cost_estimated is True
+    assert outcome.cost_usd == capped.estimate(request())
+    assert outcome.error is not None
+    assert "unreadable response" in outcome.error
+
+
+def test_a_failed_record_goes_to_the_fallback() -> None:
+    capped = CappedClient(FakeMessagesAPI(ok_answer()), cap_usd=CAP, cap_tz="UTC")
+    seen: list[tuple[CallOutcome, str]] = []
+
+    def record(outcome: CallOutcome) -> None:
+        raise ValueError("bad row")
+
+    def fallback(outcome: CallOutcome, exc: Exception) -> None:
+        seen.append((outcome, type(exc).__name__))
+
+    outcome = capped.call(cast(Conn, FakeConn()), request(), record, fallback=fallback)
+    assert seen == [(outcome, "ValueError")]
+    assert outcome.cost_usd == Decimal("0.000300")
+
+
+def test_nul_is_stripped_from_the_text_and_the_object() -> None:
+    nul = chr(0)
+    api = FakeMessagesAPI(response('{"a": 1, "b": "x' + nul + '\u0000"}'))
+    outcome, _, _ = run(api)
+    assert outcome.raw_output is not None
+    assert nul not in outcome.raw_output
+    assert outcome.output == Pair(a=1, b="x")

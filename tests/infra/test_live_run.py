@@ -173,12 +173,13 @@ def test_inline_comments_export_and_protected_keys(tmp_path: Path) -> None:
     path = full_env(tmp_path, CONTACT_EMAIL="ops@example.test # ops desk")
     with path.open("ab") as f:
         f.write(b"PATH=/nowhere\nexport NOTE_FROM=Notes <notes@example.test>\n")
+        f.write(b'NOTE_RECIPIENTS="desk@example.test" # desk\n')
     show = tmp_path / "show.sh"
     show.write_bytes(
         (
             f'eval "$(sed -n \'/^PROTECTED=/p;/^load_env()/,/^}}/p\' "{SCRIPT.as_posix()}")"\n'
             'ENV_FILE="$1"; load_env\n'
-            'printf "%s|%s|%s" "$CONTACT_EMAIL" "$NOTE_FROM" "$PATH"\n'
+            'printf "%s|%s|%s|%s" "$CONTACT_EMAIL" "$NOTE_FROM" "$PATH" "$NOTE_RECIPIENTS"\n'
         ).encode()
     )
     assert BASH is not None
@@ -189,7 +190,8 @@ def test_inline_comments_export_and_protected_keys(tmp_path: Path) -> None:
         timeout=60,
         check=False,
     )
-    email, sender, path_value = out.stdout.split("|")
+    email, sender, path_value, recipients = out.stdout.split("|")
+    assert recipients == "desk@example.test"
     assert email == "ops@example.test"
     assert sender == "Notes <notes@example.test>"
     assert path_value != "/nowhere"

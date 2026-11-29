@@ -51,3 +51,7 @@ Thumbs.db
 tests/fixtures/sources/hp_rss/
 tests/fixtures/sources/gdelt/
 tests/fixtures/sources/eia/
+
+# A rendered note quotes live data and stays local.
+note.html
+note.txt

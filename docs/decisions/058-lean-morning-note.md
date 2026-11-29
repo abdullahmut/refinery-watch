@@ -29,13 +29,17 @@ The rules that do not change:
 - Every number comes from SQL at one cut-off, `outage_cutoff()`. Python formats and never adds.
 - "Since the last note" is the window after the previous sent note, or the 24 hours before the
   cut-off when there is none.
-- Regulator-only chains are left out of capacity and counted on their own.
+- Regulator-only chains are left out of capacity and counted on their own. A chain is new in the
+  window in which its first non-regulator source became known, so a regulator report that a
+  company later confirms shows as new on that day.
 - The summary model sees computed figures and reference names only, never article text. Every
-  number in its two sentences must be one it was given, with no links or markup. Anything else
-  gives the fallback line.
+  number in its two sentences must be one it was given, in digits. Number words, links, markup,
+  a second sentence in one field, or a rise or fall that contradicts the EIA direction give the
+  fallback line.
 - The call's model, tokens and cost go in the note row in the same commit, so `llm_spend` counts
   it under the daily cap.
-- At most one sent note per Dubai date. A second run that day sends nothing.
+- At most one sent note per Dubai date. A run holds a session lock from the sent check until
+  the send is recorded, so a second run at the same time, or later that day, sends nothing.
 
 Templates are plain Python with `html.escape` on every value, not Jinja2, so no new dependency.
 A link is only made from an http or https URL.
@@ -44,6 +48,8 @@ A link is only made from an http or https URL.
 
 - No region or unit-type table, revision lines, 30-day outlook, job health or spend footer yet.
   They are additions to the same queries and renderer.
+- Nothing schedules the note yet. It runs by hand with `make note-send` until the scheduling
+  work lands.
 - There is no separate test send. `note-preview` writes the note with no model call, no send and
   no row; `note-send` is the real send.
 - A failed send leaves a `send_failed` row. The next run builds a new row and sends with a new

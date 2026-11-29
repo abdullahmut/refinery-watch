@@ -1,6 +1,6 @@
 # refinery-watch
 
-Tracks refinery outages from public news and regulator feeds, keeps a point-in-time history, and
+Tracks refinery outages from public news feeds, keeps a point-in-time history, and
 emails a sourced morning note at 06:00 Asia/Dubai.
 
 ## What this is
@@ -13,7 +13,7 @@ It does not replace a commercial outage service. Its limits:
 
 - Coverage is whatever public sources report. Operators often say nothing, or say it late.
 - Capacity figures are as reported. Many reports give none, and the row says so.
-- It is one developer's project, not a vendor product. History starts at the first live run.
+- It is one developer's project, not a vendor product.
 - Point-in-time history starts at the first live write. See the point-in-time section.
 
 ## What is built today
@@ -29,8 +29,9 @@ It does not replace a commercial outage service. Its limits:
   revised, added as a corroboration, or sent to review. Every call logs tokens and cost, and a
   hard daily cap of 1.50 USD is checked before each call.
 - A golden set of 12 hand-labelled articles, scored per event and per field. The run on
-  2026-11-29 gave event recall of 0.857 on extracted rows and 0.571 on written rows, precision
-  0.692 and 0.857, for 0.011 USD. Twelve articles is a small sample.
+  2026-11-29, on extracted rows: precision 0.692, recall 0.857. On rows written to the store:
+  precision 0.857, recall 0.571. It cost 0.011 USD. Reports stay outside the repository (record
+  023), so these figures are quoted here, not stored. Twelve articles is a small sample.
 - The morning note, lean version (record 058): new, ongoing and restarting outages with source
   links, the EIA utilisation line, and a two-sentence Claude Sonnet summary that may only use
   numbers from SQL. Sent once per Dubai date through Resend. It runs by hand; nothing schedules
@@ -40,7 +41,7 @@ It does not replace a commercial outage service. Its limits:
   Flare alert sending through Resend is code only and has never been run.
 - Terraform for the three Droplets. Compose for the data Droplet.
 
-Nothing is deployed. History starts at the first live run. The flare method has not been run on
+Nothing is deployed. The flare method has not been run on
 real FIRMS history, so it reports no hit rate or lead time. See
 [docs/research/flare-lead-time.md](docs/research/flare-lead-time.md).
 
@@ -141,9 +142,7 @@ bucket.
 Copy `.env.example` to `.env` before `make up`. It lists every key the code reads. Secrets are empty and defaults are
 filled in. The local stack needs `POSTGRES_PASSWORD`, `PG_OWNER_PASSWORD` and `PG_APP_PASSWORD`. The
 `OBJECT_STORE_BACKUP_*` keys are for the backup job, which is not built yet. `SENTRY_DSN` and
-`ALERT_EMAIL_TO` are for monitoring, also not built. `DAILY_COST_CAP_USD` in the template is not
-read: the code reads `LLM_DAILY_CAP_USD`, which can only lower the 1.50 USD cap. Never commit
-`.env`.
+`ALERT_EMAIL_TO` are for monitoring, also not built. Never commit `.env`.
 
 Every key `config.py` reads:
 

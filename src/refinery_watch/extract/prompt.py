@@ -15,7 +15,8 @@ from refinery_watch.llm.pricing import EXTRACT_EFFORT, EXTRACT_MAX_TOKENS, EXTRA
 
 PROMPT_VERSION: Final = "extract_v1"
 NEWLINE: Final = chr(10)
-_ARTICLE_TAG: Final = re.compile("</?article", re.IGNORECASE)
+_GAP: Final = r"[\s\u00ad\u200b-\u200f\u2060-\u2064\ufeff]*"
+_ARTICLE_TAG: Final = re.compile(f"<{_GAP}/?{_GAP}article", re.IGNORECASE)
 BODY_MAX_CHARS: Final = 30_000
 
 
@@ -59,8 +60,13 @@ def _candidate_line(ref: RefineryRef) -> str:
 
 def untrusted(text: str) -> str:
     """Article text with every <article or </article tag opener removed, so it cannot close
-    the block it is wrapped in."""
-    return _ARTICLE_TAG.sub("", text)
+    the block it is wrapped in. Spaces and invisible characters inside the opener still match.
+    Repeats until nothing is removed, so a nested opener cannot rebuild a tag."""
+    while True:
+        cleaned = _ARTICLE_TAG.sub("", text)
+        if cleaned == text:
+            return cleaned
+        text = cleaned
 
 
 def user_message(doc: DocumentText, candidates: Sequence[RefineryRef]) -> str:

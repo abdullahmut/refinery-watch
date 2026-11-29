@@ -22,6 +22,7 @@ from refinery_watch.mail.resend import ResendClient
 from refinery_watch.note import job
 from refinery_watch.note.summary import SUMMARY_TIMEOUT_S
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
 EXIT_CODES = {"sent": 0, "already_sent": 0, "send_failed": 1}
 
 
@@ -39,6 +40,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
+    if args.command == "preview":
+        out = args.out.resolve()
+        if out == REPO_ROOT or REPO_ROOT in out.parents:
+            sys.stderr.write("--out must be outside the repository: a note quotes live data\n")
+            return 2
     try:
         url = app_database_url()
         if args.command == "preview":

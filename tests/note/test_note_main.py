@@ -1,6 +1,6 @@
 import pytest
 
-from refinery_watch.note.__main__ import main
+from refinery_watch.note.__main__ import REPO_ROOT, main
 
 
 def test_send_without_config_exits_2_and_names_no_value(
@@ -17,3 +17,7 @@ def test_send_without_config_exits_2_and_names_no_value(
 
 def test_an_unknown_command_exits_2() -> None:
     assert main(["post"]) == 2
+
+
+def test_preview_refuses_a_folder_inside_the_repository() -> None:
+    assert main(["preview", "--out", str(REPO_ROOT / "notes")]) == 2

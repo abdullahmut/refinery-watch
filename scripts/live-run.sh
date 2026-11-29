@@ -26,6 +26,8 @@ step() {
   "$@"
 }
 
+PROTECTED='^(PATH|BASH_ENV|ENV|HOME|SHELL|IFS|PS4|CDPATH|SHELLOPTS|BASHOPTS|LD_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|UV_[A-Z0-9_]*|VIRTUAL_ENV)$'
+
 REQUIRED=(
   POSTGRES_PASSWORD PG_HOST PG_OWNER_PASSWORD PG_APP_PASSWORD
   CONTACT_EMAIL EIA_API_KEY REFINERIES_CSV_PATH
@@ -40,12 +42,23 @@ load_env() {
   while IFS= read -r line || [ -n "$line" ]; do
     while [[ "$line" == *$'\r' ]]; do line="${line%$'\r'}"; done
     case "$line" in ''|'#'*) continue ;; esac
+    line="${line#export }"
     [[ "$line" == *=* ]] || continue
     key="${line%%=*}"
     value="${line#*=}"
-    [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || continue
+    if ! [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+      echo "live-run: skipped a line in $ENV_FILE that is not KEY=value" >&2
+      continue
+    fi
+    if [[ "$key" =~ $PROTECTED ]]; then
+      echo "live-run: $key in $ENV_FILE is ignored" >&2
+      continue
+    fi
     if [[ "$value" == \"*\" || "$value" == \'*\' ]]; then
       value="${value:1:${#value}-2}"
+    else
+      value="${value%%[[:space:]]#*}"
+      value="${value%"${value##*[![:space:]]}"}"
     fi
     export "$key=$value"
   done < "$ENV_FILE"
@@ -72,7 +85,15 @@ check_env() {
   echo "env: all ${#REQUIRED[@]} required keys set"
 }
 
+check_full_run() {
+  if [ "$ENV_FILE" != ".env" ]; then
+    echo "live-run: a full run reads .env at the repo root, as make up does; ENV_FILE is for --check" >&2
+    return 2
+  fi
+}
+
 check_port() {
+  docker info >/dev/null 2>&1 || { echo "live-run: Docker is not running" >&2; return 1; }
   local holders
   holders="$(docker ps --filter publish=5432 --format '{{.Names}}' | grep -v '^refinery-watch-local-' || true)"
   if [ -n "$holders" ]; then
@@ -89,6 +110,7 @@ if [ "${1:-}" = "--check" ]; then
   echo "live-run: check passed"
   exit 0
 fi
+step "check this is a full run on .env" check_full_run
 step "check port 5432 is free" check_port
 step "make up" make up
 step "migrate" uvr python -m refinery_watch.db.migrate
@@ -101,4 +123,5 @@ step "extract" uvr python -m refinery_watch.extract run
 step "build and send the note" uvr python -m refinery_watch.note send
 STEP="done"
 echo
-echo "live-run: done. Note sent to NOTE_RECIPIENTS."
+echo "live-run: done. The note step above says sent, already_sent or already_running."
+echo "A fetch inside its interval logs status=skipped and fetches nothing."

@@ -21,8 +21,8 @@ from refinery_watch.sources.store import (
 
 SOURCE_ID: Final = "eia_wpsr"
 SERIES: Final[Mapping[str, str]] = {
-    "TESTSERIES1": "eia.testseries1",
-    "TESTSERIES2": "eia.testseries2",
+    "WPULEUS3": "eia.us_refinery_utilisation_pct",
+    "WGIRIUS2": "eia.us_gross_inputs_kbd",
 }
 LENGTH: Final = 200
 HEADLINE: Final = "EIA weekly refinery inputs and utilisation"

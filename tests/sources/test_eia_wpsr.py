@@ -21,16 +21,16 @@ KEY = "HANDMADEKEY123"
 def test_handmade_rows() -> None:
     rows = parse_data(sample_bytes("eia_v2_data_handmade.json"))
     assert rows == [
-        PriceRow("eia.testseries1", date(2026, 11, 6), Decimal("90.1"), "percent"),
-        PriceRow("eia.testseries2", date(2026, 11, 6), Decimal("16200"), "kbd"),
-        PriceRow("eia.testseries2", date(2026, 10, 30), Decimal("16150.5"), "kbd"),
+        PriceRow("eia.us_refinery_utilisation_pct", date(2026, 11, 6), Decimal("90.1"), "percent"),
+        PriceRow("eia.us_gross_inputs_kbd", date(2026, 11, 6), Decimal("16200"), "kbd"),
+        PriceRow("eia.us_gross_inputs_kbd", date(2026, 10, 30), Decimal("16150.5"), "kbd"),
     ]
 
 
 def test_string_and_number_values_agree() -> None:
     def one(value: str) -> Decimal:
         body = (
-            '{"response": {"data": [{"period": "2026-11-06", "series": "TESTSERIES1",'
+            '{"response": {"data": [{"period": "2026-11-06", "series": "WPULEUS3",'
             f' "value": {value}, "units": "percent"}}]}}}}'
         )
         return parse_data(body.encode())[0].value
@@ -57,8 +57,8 @@ def test_error_file_raises_without_text_from_the_reply() -> None:
         b"[]",
         b"{}",
         b'{"response": {}}',
-        b'{"response": {"data": [{"period": "bad", "series": "TESTSERIES1", "value": "1"}]}}',
-        b'{"response": {"data": [{"period": "2026-11-06", "series": "TESTSERIES1", "value": "x"}]}}',  # noqa: E501
+        b'{"response": {"data": [{"period": "bad", "series": "WPULEUS3", "value": "1"}]}}',
+        b'{"response": {"data": [{"period": "2026-11-06", "series": "WPULEUS3", "value": "x"}]}}',
     ],
 )
 def test_bad_bodies_raise(body: bytes) -> None:
@@ -83,8 +83,10 @@ def test_normalised_content_changes_with_a_value() -> None:
 
 
 def test_trailing_zeros_do_not_change_the_content() -> None:
-    a = [PriceRow("eia.testseries1", date(2026, 11, 6), Decimal("90.10"), "percent")]
-    b = [PriceRow("eia.testseries1", date(2026, 11, 6), Decimal("90.1"), "percent")]
+    a = [
+        PriceRow("eia.us_refinery_utilisation_pct", date(2026, 11, 6), Decimal("90.10"), "percent")
+    ]
+    b = [PriceRow("eia.us_refinery_utilisation_pct", date(2026, 11, 6), Decimal("90.1"), "percent")]
     assert normalised_content(a) == normalised_content(b)
 
 
@@ -110,7 +112,7 @@ def test_build_params() -> None:
 
 def test_boolean_values_are_skipped_not_read_as_numbers() -> None:
     body = (
-        b'{"response": {"data": [{"period": "2026-11-06", "series": "TESTSERIES1",'
-        b' "value": true}, {"period": "2026-11-06", "series": "TESTSERIES2", "value": 5}]}}'
+        b'{"response": {"data": [{"period": "2026-11-06", "series": "WPULEUS3",'
+        b' "value": true}, {"period": "2026-11-06", "series": "WGIRIUS2", "value": 5}]}}'
     )
-    assert [r.series for r in parse_data(body)] == ["eia.testseries2"]
+    assert [r.series for r in parse_data(body)] == ["eia.us_gross_inputs_kbd"]

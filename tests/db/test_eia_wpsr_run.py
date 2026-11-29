@@ -56,7 +56,7 @@ def test_prices_are_written_and_linked_to_the_document(app: Conn) -> None:
     assert len(prices) == 3
     assert {p["raw_document_id"] for p in prices} == {doc["id"]}
     assert {p["source_id"] for p in prices} == {"eia_wpsr"}
-    assert prices[0]["series"] == "eia.testseries1"
+    assert prices[-1]["series"] == "eia.us_refinery_utilisation_pct"
     assert net.requests[0].url.params["api_key"] == KEY
 
 

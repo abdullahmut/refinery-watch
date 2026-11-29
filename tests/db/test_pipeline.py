@@ -33,7 +33,7 @@ from refinery_watch.extract.prompt import PROMPT_VERSION
 from refinery_watch.extract.reference import load_refineries
 from refinery_watch.extract.validate import Candidate
 from refinery_watch.llm.client import CappedClient
-from refinery_watch.llm.pricing import EXTRACT_MODEL, ModelPrice, RateCard
+from refinery_watch.llm.pricing import EXTRACT_MODEL, EXTRACT_TIMEOUT_S, ModelPrice, RateCard
 from refinery_watch.objects import RawReader
 from refinery_watch.sources.store import NewDocument, Stored, start_run, store_document
 from refinery_watch.sources.text import content_sha256, decode_html, page_text
@@ -688,6 +688,63 @@ def test_a_full_run_writes_and_records_every_call(conn: Conn) -> None:
     assert len(again.calls) == 1
     assert docs[1] not in pending_documents(conn, PROMPT_VERSION, 50)
     conn.commit()
+
+
+def test_two_api_failures_in_a_row_fail_the_run_and_file_no_review(conn: Conn) -> None:
+    store = FakeStore()
+    docs = three_documents(conn, store)
+    api = FakeMessagesAPI(_rate_limited(), _rate_limited(), answer("restart.json"))
+    summary = run(conn, CappedClient(api, cap_usd=CAP, cap_tz="UTC"), store)
+    assert summary.halted == "api_errors"
+    assert summary.calls == 2
+    assert summary.reviewed == 0
+    assert len(api.calls) == 2
+    reviews = conn.execute("SELECT count(*) AS n FROM review_item").fetchone()
+    conn.commit()
+    assert reviews == {"n": 0}
+    assert last_run(conn) == {
+        "status": "failed",
+        "error": "api_errors",
+        "rows_in": 3,
+        "rows_out": 0,
+    }
+    assert pending_documents(conn, PROMPT_VERSION, 50) == docs
+    conn.commit()
+
+
+def test_one_api_failure_files_no_review(conn: Conn) -> None:
+    job = Job(conn, _rate_limited())
+    doc = store_article(conn, job.store, "testville_fire.html")
+    result = job.extract(doc)
+    assert result.api_failed is True
+    assert result.reviewed == 0
+    reviews = conn.execute("SELECT count(*) AS n FROM review_item").fetchone()
+    conn.commit()
+    assert reviews == {"n": 0}
+
+
+def test_the_run_stops_starting_documents_after_its_budget(conn: Conn) -> None:
+    store = FakeStore()
+    docs = three_documents(conn, store)
+    api = FakeMessagesAPI(*(answer(a) for a in ANSWERS))
+    clock = iter([0.0, 0.0, float(pipeline.RUN_BUDGET_S)])
+    summary = run(
+        conn, CappedClient(api, cap_usd=CAP, cap_tz="UTC"), store, monotonic=lambda: next(clock)
+    )
+    assert summary.halted == "run_budget"
+    assert summary.documents == 1
+    assert len(api.calls) == 1
+    assert last_run(conn)["status"] == "ok"
+    assert last_run(conn)["error"] == "run_budget"
+    assert pending_documents(conn, PROMPT_VERSION, 50) == docs[1:]
+    conn.commit()
+
+
+def test_the_run_is_not_swept_as_stale_inside_its_budget() -> None:
+    assert (
+        timedelta(seconds=pipeline.RUN_BUDGET_S) + timedelta(seconds=EXTRACT_TIMEOUT_S)
+        < pipeline.STALE_AFTER
+    )
 
 
 def test_cap_reached_on_the_third_document_stops_the_run(conn: Conn) -> None:

@@ -3,8 +3,10 @@
 import argparse
 import logging
 import sys
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
 from decimal import Decimal
 from typing import Final, Literal
 
@@ -61,6 +63,11 @@ JOB: Final = "extract"
 DEFAULT_LIMIT: Final = 50
 CAP_NOTE: Final = "cap_reached"
 MAX_API_ATTEMPTS: Final = 3
+API_FAILURES_TO_STOP: Final = 2
+API_NOTE: Final = "api_errors"
+RUN_BUDGET_S: Final = 25 * 60
+BUDGET_NOTE: Final = "run_budget"
+STALE_AFTER: Final = timedelta(minutes=90)
 ExtractionStatus = Literal["ok", "invalid_output", "api_error"]
 
 
@@ -88,6 +95,7 @@ class DocumentResult:
     revised: int = 0
     corroborated: int = 0
     reviewed: int = 0
+    api_failed: bool = False
     events: list[EventOutcome] = field(default_factory=list)
 
     def count(self, resolution: Resolution) -> None:
@@ -435,6 +443,9 @@ def extract_document(
         _review(conn, result, raw_document_id, extraction_id, {}, failed[0], failed[1])
         conn.commit()
         return result
+    if outcome.status in ("api_error", "timeout"):
+        result.api_failed = True
+        return result
     if not isinstance(outcome.output, ExtractionOutput):
         detail = f"output is {type(outcome.output).__name__}, not ExtractionOutput"
         _review(conn, result, raw_document_id, extraction_id, {}, "pipeline_error", detail)
@@ -455,12 +466,15 @@ class RunSummary:
     reviewed: int
     spent_usd: Decimal
     stopped_by_cap: bool
+    halted: str | None = None
 
 
 NOTHING: Final = RunSummary(0, 0, 0, 0, 0, 0, Decimal(0), stopped_by_cap=False)
 
 
-def _summary(results: Sequence[DocumentResult], stopped_by_cap: bool) -> RunSummary:
+def _summary(
+    results: Sequence[DocumentResult], stopped_by_cap: bool, halted: str | None = None
+) -> RunSummary:
     return RunSummary(
         documents=len(results),
         calls=sum(r.called for r in results),
@@ -470,23 +484,34 @@ def _summary(results: Sequence[DocumentResult], stopped_by_cap: bool) -> RunSumm
         reviewed=sum(r.reviewed for r in results),
         spent_usd=sum((r.cost_usd for r in results), Decimal(0)),
         stopped_by_cap=stopped_by_cap,
+        halted=halted,
     )
 
 
 def run(
-    conn: Conn, client: CappedClient, store: RawReader, limit: int = DEFAULT_LIMIT
+    conn: Conn,
+    client: CappedClient,
+    store: RawReader,
+    limit: int = DEFAULT_LIMIT,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> RunSummary:
     """One extraction job run. A run already going makes this one a recorded skip.
 
-    CapReached stops the loop; the rest wait for the next day. Any other error fails the run
+    CapReached stops the loop; the rest wait for the next day. API_FAILURES_TO_STOP API
+    failures in a row fail the run, so an outage does not use up every document's attempts.
+    The run stops starting documents after RUN_BUDGET_S, well inside STALE_AFTER, so the next
+    run never finds this one stale while it is still calling. Any other error fails the run
     and propagates.
     """
-    run_id = start_run(conn, JOB, interval_min=0)
+    run_id = start_run(conn, JOB, interval_min=0, stale_after=STALE_AFTER)
     if run_id is None:
         return NOTHING
+    deadline = monotonic() + RUN_BUDGET_S
     results: list[DocumentResult] = []
     pending: list[int] = []
     stopped = False
+    halted: str | None = None
+    failures = 0
     try:
         refs = load_refineries(conn)
         matcher = RefineryMatcher(refs)
@@ -494,24 +519,34 @@ def run(
         pending = pending_documents(conn, PROMPT_VERSION, limit)
         conn.commit()
         for doc_id in pending:
+            if monotonic() >= deadline:
+                halted = BUDGET_NOTE
+                break
             try:
-                results.append(
-                    extract_document(conn, client, store, matcher, by_id, doc_id, run_id)
-                )
+                result = extract_document(conn, client, store, matcher, by_id, doc_id, run_id)
             except CapReached:
                 stopped = True
+                break
+            results.append(result)
+            failures = failures + 1 if result.api_failed else 0
+            if failures >= API_FAILURES_TO_STOP:
+                halted = API_NOTE
                 break
     except Exception as exc:
         rows_out = sum(r.extraction_ok for r in results)
         finish_run(conn, run_id, RunOutcome("failed", len(pending), rows_out, _note(exc)))
         raise
     rows_out = sum(r.extraction_ok for r in results)
-    if stopped:
+    if halted == API_NOTE:
+        finish_run(conn, run_id, RunOutcome("failed", len(pending), rows_out, API_NOTE))
+    elif halted == BUDGET_NOTE:
+        finish_run(conn, run_id, RunOutcome("ok", len(pending), rows_out, BUDGET_NOTE))
+    elif stopped:
         status: Literal["ok", "skipped"] = "ok" if results else "skipped"
         finish_run(conn, run_id, RunOutcome(status, len(pending), rows_out, CAP_NOTE))
     else:
         finish_run(conn, run_id, RunOutcome("ok", len(pending), rows_out, None))
-    return _summary(results, stopped)
+    return _summary(results, stopped, halted)
 
 
 def _note(exc: BaseException) -> str:
@@ -561,4 +596,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary.spent_usd,
         summary.stopped_by_cap,
     )
+    if summary.halted == API_NOTE:
+        sys.stderr.write("extract stopped: the API failed twice in a row\n")
+        return 1
     return 0

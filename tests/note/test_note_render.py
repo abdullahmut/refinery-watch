@@ -98,18 +98,21 @@ def summary(one: str, two: str) -> SummaryOutput:
 
 def test_the_summary_may_use_only_numbers_it_was_given() -> None:
     data = facts(figures())
-    ok = summary("Refineries have 255.5 kb/d offline across 2 outages.", "One is new.")
+    ok = summary(
+        "Refineries have 255.5 kb/d offline across 2 outages.",
+        "The largest new outage is Samplebay Refinery HCU at 55.5 kb/d.",
+    )
     assert check(ok, data) == ok.sentence_one + " " + ok.sentence_two
 
 
 @pytest.mark.parametrize(
     ("one", "two"),
     [
-        ("About 256 kb/d is offline across 2 outages.", "One is new."),
+        ("About 256 kb/d is offline across 2 outages.", "Nothing else changed."),
         ("Refineries have 255.5 kb/d offline across 2 outages.", "No full stop"),
-        ("See https://example.test for 255.5 kb/d offline.", "One is new."),
-        ("Refineries have 255.5 kb/d offline <b>now</b>.", "One is new."),
-        ("Refineries have 255.5 kb/d offline since 29 Nov.", "One is new."),
+        ("See https://example.test for 255.5 kb/d offline.", "Nothing else changed."),
+        ("Refineries have 255.5 kb/d offline <b>now</b>.", "Nothing else changed."),
+        ("Refineries have 255.5 kb/d offline since 29 Nov.", "Nothing else changed."),
     ],
 )
 def test_a_summary_that_breaks_a_rule_is_refused(one: str, two: str) -> None:
@@ -119,3 +122,58 @@ def test_a_summary_that_breaks_a_rule_is_refused(one: str, two: str) -> None:
 def test_the_summary_facts_hold_no_article_text() -> None:
     data = facts(figures(new=[outage(cause="fire said the spokesman")]))
     assert "spokesman" not in str(data)
+
+
+def eia_figures(direction: str, change: str) -> Figures:
+    row = {
+        "series": "eia.us_refinery_utilisation_pct",
+        "observed_on": date(2026, 11, 20),
+        "value": Decimal("91.2"),
+        "unit": "percent",
+        "previous_observed_on": date(2026, 11, 13),
+        "previous_value": Decimal("90.1"),
+        "change": Decimal(change),
+        "direction": direction,
+        "is_new": True,
+    }
+    return figures(eia=[row])
+
+
+def test_a_summary_must_follow_the_direction_of_change() -> None:
+    down = facts(eia_figures("down", "-1.1"))
+    assert down["us_refinery_utilisation_change"] == "1.1"
+    fell = summary("Refineries have 255.5 kb/d offline across 2 outages.", "Use fell 1.1 points.")
+    rose = summary("Refineries have 255.5 kb/d offline across 2 outages.", "Use rose 1.1 points.")
+    assert check(fell, down) is not None
+    assert check(rose, down) is None
+    assert check(rose, facts(eia_figures("up", "1.1"))) is not None
+
+
+@pytest.mark.parametrize(
+    "two",
+    [
+        "Two new outages were reported.",
+        "Half of it is planned.",
+        "One unit is down. Another is back.",
+    ],
+)
+def test_number_words_and_extra_sentences_are_refused(two: str) -> None:
+    one = "Refineries have 255.5 kb/d offline across 2 outages."
+    assert check(summary(one, two), facts(figures())) is None
+
+
+def test_the_model_line_shows_only_with_a_summary() -> None:
+    plain = render.text(render.build(figures(), None))
+    assert render.MODEL_LINE not in plain
+    assert plain.count(render.FALLBACK) == 1
+    told = render.text(render.build(figures(), "Some text."))
+    assert render.MODEL_LINE in told
+
+
+def test_an_unknown_start_is_flagged_on_every_section() -> None:
+    row = outage(start_unknown=True, overdue=False)
+    restarted = {**row, "back_on": date(2026, 11, 30), "days_down": 3}
+    body = render.text(render.build(figures(new=[], ongoing=[row], restarted=[restarted]), None))
+    assert "Since 29 Nov (start date not reported)." in body
+    assert "start date not reported." in body
+    assert "down 3 days" not in body

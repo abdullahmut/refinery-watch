@@ -17,9 +17,24 @@ from refinery_watch.note.render import number
 PROMPT_VERSION: Final = "summary_v1"
 SUMMARY_MAX_TOKENS: Final = 400
 SUMMARY_TIMEOUT_S: Final = 30.0
-SENTENCE_MAX: Final = 220
+SENTENCE_MAX: Final = 200
 _NUMBER: Final = re.compile(r"\d+(?:[.,]\d+)*")
 _UNSAFE: Final = re.compile(r"[<>\[\]{}`*_#|\\]|https?:|www\.", re.IGNORECASE)
+_NUMBER_WORD: Final = re.compile(
+    r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen"
+    r"|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy"
+    r"|eighty|ninety|hundred|thousand|million|billion|half|quarter|double|doubled|twice"
+    r"|triple|tripled|dozen|percent|per cent)\b",
+    re.IGNORECASE,
+)
+_RISE: Final = re.compile(
+    r"\b(rose|rise|rises|risen|rising|increased?|increases|higher|gained|gains?)\b", re.IGNORECASE
+)
+_FALL: Final = re.compile(
+    r"\b(fell|fall|falls|fallen|falling|decreased?|decreases|lower|dropped|drops?|declined?)\b",
+    re.IGNORECASE,
+)
+_INNER_STOP: Final = re.compile(r"[.!?]\s")
 
 Sentence = Annotated[str, StringConstraints(min_length=10, max_length=SENTENCE_MAX)]
 
@@ -57,7 +72,8 @@ def facts(figures: Figures) -> dict[str, Any]:
     for row in figures.eia:
         out["us_refinery_utilisation_pct"] = number(row["value"])
         if row["change"] is not None:
-            out["us_refinery_utilisation_change"] = number(row["change"])
+            out["us_refinery_utilisation_change"] = number(abs(row["change"]))
+            out["us_refinery_utilisation_direction"] = row["direction"]
     return out
 
 
@@ -72,9 +88,17 @@ def _numbers(value: object) -> set[str]:
 
 
 def allowed_numbers(data: dict[str, Any]) -> set[str]:
-    """Every number in the facts, also without a sign, so a change can be written as a fall."""
-    found = _numbers(data)
-    return found | {n.lstrip("-") for n in found}
+    """Every number in the facts. A change is given unsigned, with its direction beside it."""
+    return _numbers(data)
+
+
+def _direction_ok(sentence: str, direction: object) -> bool:
+    """A sentence may say rose only when utilisation went up, and fell only when it went down."""
+    if direction == "up":
+        return not _FALL.search(sentence)
+    if direction == "down":
+        return not _RISE.search(sentence)
+    return not (_RISE.search(sentence) or _FALL.search(sentence))
 
 
 def check(output: SummaryOutput, data: dict[str, Any]) -> str | None:
@@ -84,7 +108,11 @@ def check(output: SummaryOutput, data: dict[str, Any]) -> str | None:
     for sentence in sentences:
         if not sentence.endswith(".") or "\n" in sentence or "\r" in sentence:
             return None
-        if _UNSAFE.search(sentence):
+        if _UNSAFE.search(sentence) or _NUMBER_WORD.search(sentence):
+            return None
+        if _INNER_STOP.search(sentence):
+            return None
+        if not _direction_ok(sentence, data.get("us_refinery_utilisation_direction")):
             return None
         if any(n not in allowed for n in _NUMBER.findall(sentence)):
             return None

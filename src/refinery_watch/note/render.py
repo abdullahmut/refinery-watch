@@ -8,7 +8,7 @@ from typing import Any, Final
 
 from refinery_watch.note.queries import Figures, Source
 
-FALLBACK: Final = "No summary today. Every figure below is from the database."
+FALLBACK: Final = "No summary today."
 NONE_LINE: Final = "None since the last note."
 EIA_LINK: Final = "https://www.eia.gov/petroleum/supply/weekly/"
 BASIS: Final = {
@@ -18,9 +18,11 @@ BASIS: Final = {
 }
 FOOTER: Final = (
     "All times Asia/Dubai. Stored in UTC.",
-    "Every number is from the database. The summary is written by a model from those numbers.",
-    "Regulator-only reports are not counted as offline. Capacity is unit throughput in kb/d.",
+    "Every number is from the database.",
+    "Regulator-only reports are not counted as offline.",
+    "Capacity is unit throughput in kb/d, or plant nameplate where marked.",
 )
+MODEL_LINE: Final = "The two opening sentences are written by a model from those numbers."
 STYLE_BODY: Final = "font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111;"
 STYLE_H: Final = "font-size:13px;letter-spacing:1px;margin:18px 0 6px;color:#333;"
 STYLE_LINE: Final = "margin:0 0 6px;"
@@ -112,21 +114,27 @@ def _new_line(figures: Figures, refs: Refs, row: dict[str, Any]) -> Line:
 
 
 def _ongoing_line(figures: Figures, refs: Refs, row: dict[str, Any]) -> Line:
+    since = day(row["start_date"])
+    if row["start_unknown"]:
+        since += " (start date not reported)"
     restart = day(row["expected_restart_date"]) if row["expected_restart_date"] else "not given"
     if row["overdue"]:
         restart += ", overdue"
     text = (
         f"{row['refinery']}, {row['country']}. {row['unit']}, {row['event_type']}, {kbd(row)}."
-        f" Since {day(row['start_date'])}. Restart {restart}. Confidence {row['confidence']}."
+        f" Since {since}. Restart {restart}. Confidence {row['confidence']}."
     )
     found, more = _sources(figures, refs, int(row["chain_id"]), 1)
     return Line(text, found, more)
 
 
 def _restarted_line(figures: Figures, refs: Refs, row: dict[str, Any]) -> Line:
+    down = "start date not reported"
+    if not row["start_unknown"]:
+        down = f"down {number(row['days_down'])} days"
     text = (
         f"{row['refinery']}, {row['country']}. {row['unit']}, {kbd(row)}."
-        f" Back {day(row['back_on'])}, down {number(row['days_down'])} days."
+        f" Back {day(row['back_on'])}, {down}."
         f" Confidence {row['confidence']}."
     )
     found, more = _sources(figures, refs, int(row["chain_id"]), 3)
@@ -157,7 +165,7 @@ def _lines(rows: list[Line]) -> tuple[Line, ...]:
     return tuple(rows) if rows else (Line(NONE_LINE),)
 
 
-def build(figures: Figures, summary: str | None, test: bool = False) -> Note:
+def build(figures: Figures, summary: str | None) -> Note:
     win = figures.window
     t = figures.totals
     refs = Refs()
@@ -183,16 +191,14 @@ def build(figures: Figures, summary: str | None, test: bool = False) -> Note:
     if figures.eia:
         sections.append(Section("EIA WEEKLY", tuple(_eia_line(r) for r in figures.eia)))
     footer = list(FOOTER)
-    if summary is None:
-        footer.append("Summary: not available today.")
-    if test:
-        footer.append("Test send. Not the scheduled note.")
+    if summary is not None:
+        footer.append(MODEL_LINE)
     subject = (
         f"Refinery outages {long_day(win.note_date)}: {number(t['offline_kbd'])} kb/d offline,"
         f" {number(t['new_count'])} new, {number(t['restarted_count'])} back"
     )
     return Note(
-        subject=("[TEST] " + subject) if test else subject,
+        subject=subject,
         header=tuple(header),
         summary=summary or FALLBACK,
         sections=tuple(sections),
@@ -231,7 +237,7 @@ def text(note: Note) -> str:
 
 def _link(source: Source, label: str) -> str:
     name = html.escape(label)
-    if not source.url.startswith(("https://", "http://")):
+    if not source.url.lower().startswith(("https://", "http://")):
         return name
     return f'<a href="{html.escape(source.url, quote=True)}" style="color:#1a4f8b;">{name}</a>'
 

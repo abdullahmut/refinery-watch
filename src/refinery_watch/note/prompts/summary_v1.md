@@ -12,8 +12,9 @@ Rules:
 - Use only the numbers in the JSON, written in digits exactly as given. Never write a number as
   a word. Do not add, subtract, round or convert any number. Do not write any number that is not
   in the JSON, including dates.
-- `us_refinery_utilisation_change` has no sign. `us_refinery_utilisation_direction` says whether
-  utilisation went up, down or was unchanged. Follow it.
+- `us_refinery_utilisation_change` has no sign. If you mention the change, write
+  `us_refinery_utilisation_move` exactly as given, for example "down X", followed by "points".
+- Write "US", never "U.S.". Write a percentage as the number followed by "percent".
 - Name refineries and units as given. Do not guess causes, prices or market effects.
 - Plain words, no adjectives of emphasis, no markup, no links.
 - Each field is one sentence that ends with a full stop and is under 200 characters.

@@ -24,7 +24,7 @@ _NUMBER_WORD: Final = re.compile(
     r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen"
     r"|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy"
     r"|eighty|ninety|hundred|thousand|million|billion|half|quarter|double|doubled|twice"
-    r"|triple|tripled|dozen|percent|per cent)\b",
+    r"|triple|tripled|dozen)\b",
     re.IGNORECASE,
 )
 _RISE: Final = re.compile(
@@ -72,8 +72,12 @@ def facts(figures: Figures) -> dict[str, Any]:
     for row in figures.eia:
         out["us_refinery_utilisation_pct"] = number(row["value"])
         if row["change"] is not None:
-            out["us_refinery_utilisation_change"] = number(abs(row["change"]))
+            change = number(abs(row["change"]))
+            out["us_refinery_utilisation_change"] = change
             out["us_refinery_utilisation_direction"] = row["direction"]
+            out["us_refinery_utilisation_move"] = (
+                "unchanged" if row["direction"] == "unchanged" else f"{row['direction']} {change}"
+            )
     return out
 
 
@@ -101,22 +105,44 @@ def _direction_ok(sentence: str, direction: object) -> bool:
     return not (_RISE.search(sentence) or _FALL.search(sentence))
 
 
+def _move_ok(sentence: str, data: dict[str, Any]) -> bool:
+    """A sentence that quotes the utilisation change must say the move as given, such as
+    'down 1.1', so no other word for the direction can stand in for it."""
+    change = data.get("us_refinery_utilisation_change")
+    move = data.get("us_refinery_utilisation_move")
+    if not isinstance(change, str) or not isinstance(move, str):
+        return True
+    if change not in _NUMBER.findall(sentence):
+        return True
+    return move.lower() in sentence.lower()
+
+
+def refusal(output: SummaryOutput, data: dict[str, Any]) -> str | None:
+    """The name of the first check a sentence fails, or None when both pass."""
+    allowed = allowed_numbers(data)
+    for sentence in (output.sentence_one.strip(), output.sentence_two.strip()):
+        if not sentence.endswith(".") or "\n" in sentence or "\r" in sentence:
+            return "ending"
+        if _UNSAFE.search(sentence):
+            return "markup"
+        if _NUMBER_WORD.search(sentence):
+            return "number_word"
+        if _INNER_STOP.search(sentence):
+            return "two_sentences"
+        if not _direction_ok(sentence, data.get("us_refinery_utilisation_direction")):
+            return "direction"
+        if not _move_ok(sentence, data):
+            return "move"
+        if any(n not in allowed for n in _NUMBER.findall(sentence)):
+            return "number"
+    return None
+
+
 def check(output: SummaryOutput, data: dict[str, Any]) -> str | None:
     """The two sentences joined, or None when any check fails."""
-    allowed = allowed_numbers(data)
-    sentences = (output.sentence_one.strip(), output.sentence_two.strip())
-    for sentence in sentences:
-        if not sentence.endswith(".") or "\n" in sentence or "\r" in sentence:
-            return None
-        if _UNSAFE.search(sentence) or _NUMBER_WORD.search(sentence):
-            return None
-        if _INNER_STOP.search(sentence):
-            return None
-        if not _direction_ok(sentence, data.get("us_refinery_utilisation_direction")):
-            return None
-        if any(n not in allowed for n in _NUMBER.findall(sentence)):
-            return None
-    return " ".join(sentences)
+    if refusal(output, data) is not None:
+        return None
+    return " ".join((output.sentence_one.strip(), output.sentence_two.strip()))
 
 
 def system_prompt() -> str:

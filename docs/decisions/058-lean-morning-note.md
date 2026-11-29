@@ -34,7 +34,8 @@ The rules that do not change:
   company later confirms shows as new on that day.
 - The summary model sees computed figures and reference names only, never article text. Every
   number in its two sentences must be one it was given, in digits. Number words, links, markup,
-  a second sentence in one field, or a rise or fall that contradicts the EIA direction give the
+  a second sentence in one field, a rise or fall that contradicts the EIA direction, or an EIA
+  change quoted without the move phrase from SQL (such as "down 1.1") give the
   fallback line.
 - The call's model, tokens and cost go in the note row in the same commit, so `llm_spend` counts
   it under the daily cap.

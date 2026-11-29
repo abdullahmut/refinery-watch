@@ -13,7 +13,7 @@ from refinery_watch.llm.client import CallOutcome, CappedClient, CapReached
 from refinery_watch.mail.resend import Email, Mailer
 from refinery_watch.note import render
 from refinery_watch.note.queries import Figures, cutoff, load_figures, sent_today, window
-from refinery_watch.note.summary import SummaryOutput, build_request, check, facts
+from refinery_watch.note.summary import SummaryOutput, build_request, check, facts, refusal
 from refinery_watch.sources.store import RunOutcome, finish_run, start_run
 
 JOB: Final = "note"
@@ -67,6 +67,9 @@ def figures_json(figures: Figures) -> str:
 def summary_text(outcome: CallOutcome, data: dict[str, Any]) -> str | None:
     if outcome.status != "ok" or not isinstance(outcome.output, SummaryOutput):
         return None
+    reason = refusal(outcome.output, data)
+    if reason is not None:
+        log.info("note summary refused by check=%s", reason)
     return check(outcome.output, data)
 
 

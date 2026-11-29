@@ -6,7 +6,7 @@ import pytest
 
 from refinery_watch.note import render
 from refinery_watch.note.queries import Figures, Source, Window
-from refinery_watch.note.summary import SummaryOutput, check, facts
+from refinery_watch.note.summary import SummaryOutput, check, facts, refusal
 
 WIN = Window(
     as_of=datetime(2026, 11, 30, 2, tzinfo=UTC),
@@ -142,11 +142,16 @@ def eia_figures(direction: str, change: str) -> Figures:
 def test_a_summary_must_follow_the_direction_of_change() -> None:
     down = facts(eia_figures("down", "-1.1"))
     assert down["us_refinery_utilisation_change"] == "1.1"
-    fell = summary("Refineries have 255.5 kb/d offline across 2 outages.", "Use fell 1.1 points.")
-    rose = summary("Refineries have 255.5 kb/d offline across 2 outages.", "Use rose 1.1 points.")
+    one = "Refineries have 255.5 kb/d offline across 2 outages."
+    fell = summary(one, "US utilisation was down 1.1 points at 91.2 percent.")
+    rose = summary(one, "US utilisation rose 1.1 points.")
+    climbed = summary(one, "US utilisation climbed 1.1 points to 91.2 percent.")
+    was_up = summary(one, "US utilisation was up 1.1 points.")
     assert check(fell, down) is not None
-    assert check(rose, down) is None
-    assert check(rose, facts(eia_figures("up", "1.1"))) is not None
+    assert refusal(rose, down) == "direction"
+    assert refusal(climbed, down) == "move"
+    assert refusal(was_up, down) == "move"
+    assert check(was_up, facts(eia_figures("up", "1.1"))) is not None
 
 
 @pytest.mark.parametrize(

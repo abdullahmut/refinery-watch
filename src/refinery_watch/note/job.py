@@ -30,7 +30,8 @@ VALUES (%(note_date)s, %(as_of)s, %(job_run_id)s, 'built', %(figures)s, %(body_t
 RETURNING id
 """
 
-Result = Literal["sent", "already_sent", "send_failed"]
+Result = Literal["sent", "already_sent", "already_running", "send_failed"]
+NOTE_LOCK_KEY: Final = 7746101
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +164,31 @@ def run(
     sender: str,
     to: tuple[str, ...],
 ) -> Result:
-    """One scheduled note: at most one sent per Dubai date."""
+    """One scheduled note: at most one sent per Dubai date.
+
+    A session lock is held from before the sent check until the send is recorded, so two
+    runs at once cannot both send. The second one returns already_running and sends nothing.
+    """
+    got = conn.execute("SELECT pg_try_advisory_lock(%s) AS got", (NOTE_LOCK_KEY,)).fetchone()
+    conn.commit()
+    if got is None or not got["got"]:
+        log.info("note run already running")
+        return "already_running"
+    try:
+        return _locked_run(conn, client, mailer, sender, to)
+    finally:
+        conn.rollback()
+        conn.execute("SELECT pg_advisory_unlock(%s)", (NOTE_LOCK_KEY,))
+        conn.commit()
+
+
+def _locked_run(
+    conn: Conn,
+    client: CappedClient | None,
+    mailer: Mailer,
+    sender: str,
+    to: tuple[str, ...],
+) -> Result:
     as_of = cutoff(conn)
     win = window(conn, as_of)
     if sent_today(conn, win.note_date):
@@ -172,18 +197,18 @@ def run(
         return "already_sent"
     conn.commit()
     run_id = start_run(conn, JOB, interval_min=0)
+    if run_id is None:
+        return "already_running"
     try:
         figures = load_figures(conn, win)
         built = build_note(conn, figures, client, run_id)
         ok = send_note(conn, built, mailer, sender, to)
     except Exception as exc:
         conn.rollback()
-        if run_id is not None:
-            finish_run(conn, run_id, RunOutcome("failed", 0, 0, type(exc).__name__))
+        finish_run(conn, run_id, RunOutcome("failed", 0, 0, type(exc).__name__))
         raise
-    if run_id is not None:
-        status: Literal["ok", "failed"] = "ok" if ok else "failed"
-        finish_run(conn, run_id, RunOutcome(status, 1, int(ok), None if ok else "send_failed"))
+    status: Literal["ok", "failed"] = "ok" if ok else "failed"
+    finish_run(conn, run_id, RunOutcome(status, 1, int(ok), None if ok else "send_failed"))
     return "sent" if ok else "send_failed"
 
 

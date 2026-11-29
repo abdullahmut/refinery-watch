@@ -41,13 +41,22 @@ def app(seeded_schema: str, app_url: str) -> Iterator[Conn]:
 
 
 def source(
-    conn: Conn, event_id: int, doc: int, kind: str = "company_statement", role: str = "primary"
+    conn: Conn,
+    event_id: int,
+    doc: int,
+    kind: str = "company_statement",
+    role: str = "primary",
 ) -> None:
+    """Links a document with the row's own known_at, as a real write in one transaction does."""
+    conn.execute("ALTER TABLE event_source DISABLE TRIGGER event_source_before_insert")
     conn.execute(
-        "INSERT INTO event_source (outage_event_id, raw_document_id, role, source_kind, evidence)"
-        " VALUES (%s, %s, %s, %s, 'quoted text')",
-        (event_id, doc, role, kind),
+        "INSERT INTO event_source (outage_event_id, raw_document_id, role, source_kind, evidence,"
+        " known_at) SELECT %s, %s, %s, %s, 'quoted text',"
+        " greatest(e.known_at, CASE WHEN %s THEN now() ELSE e.known_at END)"
+        " FROM outage_event e WHERE e.id = %s",
+        (event_id, doc, role, kind, role == "corroboration", event_id),
     )
+    conn.execute("ALTER TABLE event_source ENABLE TRIGGER event_source_before_insert")
 
 
 def seed(conn: Conn) -> dict[str, int]:
@@ -256,3 +265,50 @@ def test_preview_writes_both_parts_and_stores_nothing(
     count = app.execute("SELECT count(*) AS n FROM note").fetchone()
     app.commit()
     assert count == {"n": 0}
+
+
+def test_a_second_run_while_one_holds_the_lock_sends_nothing(
+    owner: Conn, app: Conn, seeded_schema: str, app_url: str
+) -> None:
+    seed(owner)
+    other = open_in_schema(app_url, seeded_schema)
+    try:
+        other.execute("SELECT pg_advisory_lock(%s)", (job.NOTE_LOCK_KEY,))
+        mailer = FakeMailer()
+        assert job.run(app, None, mailer, SENDER, TO) == "already_running"
+        assert mailer.sent == []
+    finally:
+        other.close()
+    assert job.run(app, None, FakeMailer(), SENDER, TO) == "sent"
+
+
+def test_a_regulator_only_chain_is_new_when_it_gains_a_company_source(
+    owner: Conn, app: Conn
+) -> None:
+    ids = seed(owner)
+    assert job.run(app, None, FakeMailer(), SENDER, TO) == "sent"
+    source(owner, ids["regulator"], add_document(owner, 7), role="corroboration")
+    owner.commit()
+    figures = load_figures(app, window(app, as_of_now(app)))
+    assert [r["chain_id"] for r in figures.new] == [ids["regulator"]]
+    assert figures.totals["new_count"] == 1
+    assert figures.totals["regulator_only_count"] == 0
+    assert ids["regulator"] not in {r["chain_id"] for r in figures.ongoing}
+
+
+def test_an_outage_not_yet_started_is_not_listed_as_restarting(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    today = database_now(owner).date()
+    future = insert_raw_outage(
+        owner,
+        refinery_unit_id=unit_id(owner, "R9001", "VDU"),
+        event_type="planned",
+        start_date=today + timedelta(days=3),
+        expected_restart_date=today + timedelta(days=5),
+        known_at=database_now(owner) - timedelta(hours=1),
+    )
+    source(owner, future, add_document(owner, 8))
+    owner.commit()
+    figures = load_figures(app, window(app, as_of_now(app)))
+    assert future in {r["chain_id"] for r in figures.new}
+    assert future not in {r["chain_id"] for r in figures.restarting}

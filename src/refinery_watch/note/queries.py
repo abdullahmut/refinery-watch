@@ -9,13 +9,15 @@ from refinery_watch.db.connect import Conn
 EIA_SERIES: Final = ("eia.us_refinery_utilisation_pct",)
 SOURCES_PER_LINE: Final = 3
 
-# Chains with at least one non-regulator source known by as_of. Regulator-only chains are
-# signals and are not counted as offline.
+# Chains with at least one non-regulator source known by as_of, and when the first one became
+# known. Regulator-only chains are signals and are not counted as offline. A chain is new in the
+# window in which it was first kept, so one that gains a company source later shows as new then.
 KEPT: Final = """
-  SELECT DISTINCT e.chain_id
+  SELECT e.chain_id, min(s.known_at) AS first_kept
   FROM event_source s
   JOIN outage_event e ON e.id = s.outage_event_id
   WHERE s.known_at <= %(as_of)s AND e.known_at <= %(as_of)s AND s.source_kind <> 'regulator'
+  GROUP BY e.chain_id
 """
 
 UNIT: Final = """
@@ -57,16 +59,14 @@ WITH kept AS (@KEPT@)
 SELECT c.chain_id, r.name AS refinery, r.country, @UNIT_c@,
        c.event_type, c.capacity_affected_kbd AS kbd, c.capacity_basis,
        c.start_date, c.start_unknown, c.expected_restart_date, c.confidence,
-       to_char(root.known_at AT TIME ZONE 'Asia/Dubai', 'HH24:MI Dy DD Mon') AS reported_local,
+       to_char(k.first_kept AT TIME ZONE 'Asia/Dubai', 'HH24:MI Dy DD Mon') AS reported_local,
        NOT EXISTS (SELECT 1 FROM outage_as_of(%(as_of)s) o WHERE o.id = c.id) AS closed
 FROM outage_current_as_of(%(as_of)s) c
-JOIN outage_event root ON root.id = c.chain_id
+JOIN kept k ON k.chain_id = c.chain_id
 JOIN refinery r ON r.id = c.refinery_id
 LEFT JOIN refinery_unit u ON u.id = c.refinery_unit_id
-WHERE c.event_type IN ('unplanned', 'planned')
-  AND root.known_at > %(prev_as_of)s AND root.known_at <= %(as_of)s
-  AND c.chain_id IN (SELECT chain_id FROM kept)
-ORDER BY c.capacity_affected_kbd DESC NULLS LAST, root.known_at, c.chain_id
+WHERE c.event_type IN ('unplanned', 'planned') AND k.first_kept > %(prev_as_of)s
+ORDER BY c.capacity_affected_kbd DESC NULLS LAST, k.first_kept, c.chain_id
 """
 )
 
@@ -78,11 +78,10 @@ SELECT o.chain_id, r.name AS refinery, r.country, @UNIT_o@,
        o.start_date, o.start_unknown, o.expected_restart_date, o.confidence,
        coalesce(o.expected_restart_date < %(note_date)s, false) AS overdue
 FROM outage_as_of(%(as_of)s) o
-JOIN outage_event root ON root.id = o.chain_id
+JOIN kept k ON k.chain_id = o.chain_id
 JOIN refinery r ON r.id = o.refinery_id
 LEFT JOIN refinery_unit u ON u.id = o.refinery_unit_id
-WHERE o.start_date <= %(note_date)s AND root.known_at <= %(prev_as_of)s
-  AND o.chain_id IN (SELECT chain_id FROM kept)
+WHERE o.start_date <= %(note_date)s AND k.first_kept <= %(prev_as_of)s
 ORDER BY o.capacity_affected_kbd DESC NULLS LAST, o.start_date, o.chain_id
 """
 )
@@ -92,16 +91,15 @@ RESTARTED_SQL: Final = _sql(
 WITH kept AS (@KEPT@)
 SELECT rs.chain_id, r.name AS refinery, r.country, @UNIT_o@,
        o.capacity_affected_kbd AS kbd, o.capacity_basis,
-       rs.start_date AS back_on, rs.start_date - o.start_date AS days_down, rs.confidence
+       rs.start_date AS back_on, rs.start_date - o.start_date AS days_down, o.start_unknown,
+       rs.confidence
 FROM outage_current_as_of(%(as_of)s) rs
-JOIN outage_event root ON root.id = rs.chain_id
+JOIN kept k ON k.chain_id = rs.chain_id
 JOIN outage_event ended ON ended.id = rs.ends_event_id
 JOIN outage_current_as_of(%(as_of)s) o ON o.chain_id = ended.chain_id
 JOIN refinery r ON r.id = o.refinery_id
 LEFT JOIN refinery_unit u ON u.id = o.refinery_unit_id
-WHERE rs.event_type = 'restart'
-  AND root.known_at > %(prev_as_of)s AND root.known_at <= %(as_of)s
-  AND rs.chain_id IN (SELECT chain_id FROM kept)
+WHERE rs.event_type = 'restart' AND k.first_kept > %(prev_as_of)s
 ORDER BY o.capacity_affected_kbd DESC NULLS LAST, rs.start_date, rs.chain_id
 """
 )
@@ -115,6 +113,7 @@ FROM outage_as_of(%(as_of)s) o
 JOIN refinery r ON r.id = o.refinery_id
 LEFT JOIN refinery_unit u ON u.id = o.refinery_unit_id
 WHERE o.expected_restart_date BETWEEN %(note_date)s AND %(note_date)s + 7
+  AND o.start_date <= %(note_date)s
   AND o.chain_id IN (SELECT chain_id FROM kept)
 ORDER BY o.expected_restart_date, o.capacity_affected_kbd DESC NULLS LAST, o.chain_id
 """
@@ -129,17 +128,13 @@ open_now AS (
 ),
 new_chains AS (
   SELECT c.* FROM outage_current_as_of(%(as_of)s) c
-  JOIN outage_event root ON root.id = c.chain_id
-  WHERE c.event_type IN ('unplanned', 'planned')
-    AND root.known_at > %(prev_as_of)s AND root.known_at <= %(as_of)s
-    AND c.chain_id IN (SELECT chain_id FROM kept)
+  JOIN kept k ON k.chain_id = c.chain_id
+  WHERE c.event_type IN ('unplanned', 'planned') AND k.first_kept > %(prev_as_of)s
 ),
 restarts AS (
   SELECT rs.chain_id FROM outage_current_as_of(%(as_of)s) rs
-  JOIN outage_event root ON root.id = rs.chain_id
-  WHERE rs.event_type = 'restart'
-    AND root.known_at > %(prev_as_of)s AND root.known_at <= %(as_of)s
-    AND rs.chain_id IN (SELECT chain_id FROM kept)
+  JOIN kept k ON k.chain_id = rs.chain_id
+  WHERE rs.event_type = 'restart' AND k.first_kept > %(prev_as_of)s
 )
 SELECT (SELECT coalesce(sum(capacity_affected_kbd), 0) FROM open_now) AS offline_kbd,
        (SELECT count(*) FROM open_now) AS open_count,
@@ -148,7 +143,8 @@ SELECT (SELECT coalesce(sum(capacity_affected_kbd), 0) FROM open_now) AS offline
        (SELECT coalesce(sum(capacity_affected_kbd), 0) FROM new_chains) AS new_kbd,
        (SELECT count(*) FROM restarts) AS restarted_count,
        (SELECT count(DISTINCT o.chain_id) FROM outage_as_of(%(as_of)s) o
-         WHERE o.chain_id NOT IN (SELECT chain_id FROM kept)) AS regulator_only_count
+         WHERE o.start_date <= %(note_date)s
+           AND o.chain_id NOT IN (SELECT chain_id FROM kept)) AS regulator_only_count
 """
 )
 
@@ -181,6 +177,8 @@ WITH v AS (
 SELECT c.series, c.observed_on, c.value, c.unit,
        p.observed_on AS previous_observed_on, p.value AS previous_value,
        c.value - p.value AS change,
+       CASE sign(c.value - p.value) WHEN 1 THEN 'up' WHEN -1 THEN 'down' WHEN 0 THEN 'unchanged'
+       END AS direction,
        c.known_at > %(prev_as_of)s AS is_new
 FROM r c LEFT JOIN r p ON p.series = c.series AND p.rn = 2
 WHERE c.rn = 1

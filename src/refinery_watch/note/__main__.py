@@ -23,7 +23,7 @@ from refinery_watch.note import job
 from refinery_watch.note.summary import SUMMARY_TIMEOUT_S
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXIT_CODES = {"sent": 0, "already_sent": 0, "send_failed": 1}
+EXIT_CODES = {"sent": 0, "already_sent": 0, "already_running": 0, "send_failed": 1}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

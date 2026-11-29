@@ -1,7 +1,7 @@
 # refinery-watch
 
-This README describes main after the branches merge in order: infra/terraform,
-infra/data-compose, feat/schema, feat/adapters, feat/flare-signal, then the docs branches.
+Tracks refinery outages from public news and regulator feeds, keeps a point-in-time history, and
+emails a sourced morning note at 06:00 Asia/Dubai.
 
 ## What this is
 
@@ -13,29 +13,41 @@ It does not replace a commercial outage service. Its limits:
 
 - Coverage is whatever public sources report. Operators often say nothing, or say it late.
 - Capacity figures are as reported. Many reports give none, and the row says so.
-- It is one developer's project, not a vendor product. No history is loaded yet.
+- It is one developer's project, not a vendor product. History starts at the first live run.
 - Point-in-time history starts at the first live write. See the point-in-time section.
 
 ## What is built today
 
 - An append-only outage store in Postgres, with `outage_as_of(T)` queries.
 - Source adapters for the Hydrocarbon Processing RSS feeds, GDELT DOC and EIA weekly refinery
-  utilisation. Each fetch checks robots.txt and a per-source status gate before it runs. As seeded,
-  only the HP and EIA jobs are cleared to run. GDELT and both flare sources (FIRMS and Overpass) stay off until
-  their robots status is checked by hand.
+  utilisation. Each fetch checks robots.txt and a per-source status gate before it runs. As
+  seeded, only the HP and EIA jobs are cleared to run. GDELT and both flare sources (FIRMS and
+  Overpass) stay off until their robots status is checked by hand.
 - The keyword pre-filter and refinery name matching.
+- Extraction: Claude Haiku reads each pre-filtered article and returns events as structured
+  output. Each event is checked against the article text and the refinery list, then written,
+  revised, added as a corroboration, or sent to review. Every call logs tokens and cost, and a
+  hard daily cap of 1.50 USD is checked before each call.
+- A golden set of 12 hand-labelled articles, scored per event and per field. The run on
+  2026-11-29 gave event recall of 0.857 on extracted rows and 0.571 on written rows, precision
+  0.692 and 0.857, for 0.011 USD. Twelve articles is a small sample.
+- The morning note, lean version (record 058): new, ongoing and restarting outages with source
+  links, the EIA utilisation line, and a two-sentence Claude Sonnet summary that may only use
+  numbers from SQL. Sent once per Dubai date through Resend. It runs by hand; nothing schedules
+  it yet.
+- `scripts/live-run.sh`: one local run from an empty database to a sent note.
 - The VIIRS flare signal, on synthetic data. The fetch code is tested against hand-made fixtures.
   Flare alert sending through Resend is code only and has never been run.
 - Terraform for the three Droplets. Compose for the data Droplet.
 
-Nothing is deployed. No live data is loaded. The flare method has not been run on real FIRMS
-history, so it reports no hit rate or lead time. See
+Nothing is deployed. History starts at the first live run. The flare method has not been run on
+real FIRMS history, so it reports no hit rate or lead time. See
 [docs/research/flare-lead-time.md](docs/research/flare-lead-time.md).
 
 ## Specified but not built
 
-- LLM extraction of events from article text.
-- The morning note.
+- The full note: tables by region and unit type, revision lines, the 30-day outlook, job health
+  and spend lines.
 - Scheduling and monitoring.
 - Backups: the nightly dump, the second copy and the restore script.
 - Deploy.
@@ -115,13 +127,23 @@ make lint
 make tf-check           # needs Terraform
 make up                 # Postgres on 127.0.0.1:5432
 make down
+make golden-score ARGS="--live --yes"   # paid, at most 2.00 USD a run, loopback only
+make note-preview OUT=DIR               # the note with no model call, no send, no row
+make note-send                          # a real email to NOTE_RECIPIENTS
+bash scripts/live-run.sh                # up, migrate, seed, fetch, extract, send
+bash scripts/live-run.sh --check        # checks .env only
 ```
+
+`scripts/live-run.sh` stops at the first failing step and names it. It refuses a `PG_HOST` that
+is not loopback, and it needs every key it lists, including a read-write token for the raw
+bucket.
 
 Copy `.env.example` to `.env` before `make up`. It lists every key the code reads. Secrets are empty and defaults are
 filled in. The local stack needs `POSTGRES_PASSWORD`, `PG_OWNER_PASSWORD` and `PG_APP_PASSWORD`. The
-`OBJECT_STORE_BACKUP_*` keys are for the backup job, which is not built yet. So are
-`ANTHROPIC_API_KEY`, `SENTRY_DSN`, `ALERT_EMAIL_TO` and `DAILY_COST_CAP_USD`, which are for
-extraction, monitoring and the cost cap. No code reads them. Never commit `.env`.
+`OBJECT_STORE_BACKUP_*` keys are for the backup job, which is not built yet. `SENTRY_DSN` and
+`ALERT_EMAIL_TO` are for monitoring, also not built. `DAILY_COST_CAP_USD` in the template is not
+read: the code reads `LLM_DAILY_CAP_USD`, which can only lower the 1.50 USD cap. Never commit
+`.env`.
 
 Every key `config.py` reads:
 
@@ -136,18 +158,23 @@ Every key `config.py` reads:
 - Files: `REFINERIES_CSV_PATH` and `REFINERY_LOCATIONS_CSV_PATH`. The refinery list is an operator
   file, not in `data/`.
 - Mail: `NOTE_RECIPIENTS`, `NOTE_FROM`, `RESEND_API_KEY`, `FLARE_ALERT_DAILY_MAX`.
+- Model: `ANTHROPIC_API_KEY`, `LLM_DAILY_CAP_USD`, `SPEND_CAP_TZ` (UTC or Asia/Dubai).
 
 ## Repository map
 
 - `src/refinery_watch/db/` connection, migrations, seed loaders and event writes.
 - `src/refinery_watch/sources/` fetcher, robots, and the three adapters.
-- `src/refinery_watch/extract/` keyword pre-filter and refinery matching.
+- `src/refinery_watch/extract/` keyword pre-filter, refinery matching, the extraction prompt,
+  validation, writes and the golden runner.
+- `src/refinery_watch/llm/` model client, prices and the spend cap.
+- `src/refinery_watch/note/` the morning note: queries, rendering, summary and send.
 - `src/refinery_watch/flare/` footprints, FIRMS fetch, score, alerts.
 - `src/refinery_watch/mail/` mail sender.
 - `src/refinery_watch/config.py` settings from the environment. `objects.py` S3 storage for raw
   documents. `dates.py` publication date handling. `terms.py` keyword lists.
 - `data/` source list and unit-to-product map.
 - `infra/terraform/`, `infra/cloud-init/`, `infra/compose/` the three Droplets.
+- `scripts/live-run.sh` the local live run.
 - `tests/` mirrors `src/`. Tests marked `integration` need Postgres.
 - `docs/` architecture, definitions, runbook, research and decision records.
 

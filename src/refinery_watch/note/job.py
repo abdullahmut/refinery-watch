@@ -1,0 +1,198 @@
+"""Builds the note at one cut-off, adds the checked summary, stores it and sends it once."""
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Final, Literal
+
+from refinery_watch.db.connect import Conn
+from refinery_watch.llm.client import CallOutcome, CappedClient, CapReached
+from refinery_watch.mail.resend import Email, Mailer
+from refinery_watch.note import render
+from refinery_watch.note.queries import Figures, cutoff, load_figures, sent_today, window
+from refinery_watch.note.summary import SummaryOutput, build_request, check, facts
+from refinery_watch.sources.store import RunOutcome, finish_run, start_run
+
+JOB: Final = "note"
+log = logging.getLogger("refinery_watch.note")
+
+INSERT_SQL: Final = """
+INSERT INTO note (note_date, as_of, job_run_id, status, figures, body_text, body_html,
+                  summary, summary_model, summary_called_at, summary_tokens_in,
+                  summary_tokens_out, summary_cost_usd)
+VALUES (%(note_date)s, %(as_of)s, %(job_run_id)s, 'built', %(figures)s, %(body_text)s,
+        %(body_html)s, %(summary)s, %(summary_model)s,
+        CASE WHEN %(summary_model)s::text IS NULL THEN NULL ELSE clock_timestamp() END,
+        %(tokens_in)s, %(tokens_out)s, %(cost_usd)s)
+RETURNING id
+"""
+
+Result = Literal["sent", "already_sent", "send_failed"]
+
+
+@dataclass(frozen=True, slots=True)
+class Built:
+    note_id: int
+    note: render.Note
+    html: str
+    text: str
+
+
+def _jsonable(value: object) -> object:
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    return str(value)
+
+
+def figures_json(figures: Figures) -> str:
+    data: dict[str, Any] = {
+        "as_of": figures.window.as_of,
+        "prev_as_of": figures.window.prev_as_of,
+        "totals": figures.totals,
+        "new": figures.new,
+        "ongoing": figures.ongoing,
+        "restarted": figures.restarted,
+        "restarting": figures.restarting,
+        "eia": figures.eia,
+    }
+    return json.dumps(data, default=_jsonable, sort_keys=True)
+
+
+def summary_text(outcome: CallOutcome, data: dict[str, Any]) -> str | None:
+    if outcome.status != "ok" or not isinstance(outcome.output, SummaryOutput):
+        return None
+    return check(outcome.output, data)
+
+
+def _insert(
+    conn: Conn,
+    figures: Figures,
+    job_run_id: int | None,
+    summary: str | None,
+    outcome: CallOutcome | None,
+) -> Built:
+    note = render.build(figures, summary)
+    html, text = render.html_body(note), render.text(note)
+    row = conn.execute(
+        INSERT_SQL,
+        {
+            "note_date": figures.window.note_date,
+            "as_of": figures.window.as_of,
+            "job_run_id": job_run_id,
+            "figures": figures_json(figures),
+            "body_text": text,
+            "body_html": html,
+            "summary": summary,
+            "summary_model": outcome.model if outcome else None,
+            "tokens_in": outcome.tokens_in if outcome else None,
+            "tokens_out": outcome.tokens_out if outcome else None,
+            "cost_usd": outcome.cost_usd if outcome else None,
+        },
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("note insert returned no row")
+    return Built(int(row["id"]), note, html, text)
+
+
+def build_note(
+    conn: Conn, figures: Figures, client: CappedClient | None, job_run_id: int | None
+) -> Built:
+    """Stores the note row. The model call and its cost go in the same row and commit."""
+    if client is None:
+        built = _insert(conn, figures, job_run_id, None, None)
+        conn.commit()
+        return built
+    data = facts(figures)
+    holder: list[Built] = []
+
+    def record(outcome: CallOutcome) -> None:
+        holder.append(_insert(conn, figures, job_run_id, summary_text(outcome, data), outcome))
+
+    def fallback(outcome: CallOutcome, exc: Exception) -> None:
+        holder.append(_insert(conn, figures, job_run_id, None, outcome))
+
+    try:
+        outcome = client.call(conn, build_request(data), record, fallback=fallback)
+    except CapReached:
+        conn.rollback()
+        log.info("note summary skipped: spend cap reached")
+        return build_note(conn, figures, None, job_run_id)
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    checked = holder[-1].note.summary != render.FALLBACK
+    log.info("note summary status=%s checked=%s", outcome.status, checked)
+    return holder[-1]
+
+
+def send_note(conn: Conn, built: Built, mailer: Mailer, sender: str, to: tuple[str, ...]) -> bool:
+    email = Email(
+        sender=sender, to=to, subject=built.note.subject, html=built.html, text=built.text
+    )
+    result = mailer.send(email, f"refinery-watch-note-{built.note_id}")
+    if result.ok:
+        conn.execute(
+            "UPDATE note SET status = 'sent', sent_at = clock_timestamp(),"
+            " provider_message_id = %s WHERE id = %s",
+            (result.message_id, built.note_id),
+        )
+    else:
+        conn.execute("UPDATE note SET status = 'send_failed' WHERE id = %s", (built.note_id,))
+    conn.commit()
+    log.info(
+        "note id=%d send ok=%s status=%s error=%s attempts=%d",
+        built.note_id,
+        result.ok,
+        result.status,
+        result.error or "-",
+        result.attempts,
+    )
+    return result.ok
+
+
+def run(
+    conn: Conn,
+    client: CappedClient | None,
+    mailer: Mailer,
+    sender: str,
+    to: tuple[str, ...],
+) -> Result:
+    """One scheduled note: at most one sent per Dubai date."""
+    as_of = cutoff(conn)
+    win = window(conn, as_of)
+    if sent_today(conn, win.note_date):
+        conn.commit()
+        log.info("note for %s already sent", win.note_date.isoformat())
+        return "already_sent"
+    conn.commit()
+    run_id = start_run(conn, JOB, interval_min=0)
+    try:
+        figures = load_figures(conn, win)
+        built = build_note(conn, figures, client, run_id)
+        ok = send_note(conn, built, mailer, sender, to)
+    except Exception as exc:
+        conn.rollback()
+        if run_id is not None:
+            finish_run(conn, run_id, RunOutcome("failed", 0, 0, type(exc).__name__))
+        raise
+    if run_id is not None:
+        status: Literal["ok", "failed"] = "ok" if ok else "failed"
+        finish_run(conn, run_id, RunOutcome(status, 1, int(ok), None if ok else "send_failed"))
+    return "sent" if ok else "send_failed"
+
+
+def preview(conn: Conn, out_dir: Path) -> Path:
+    """Writes the note without a model call, a send or a row."""
+    win = window(conn, cutoff(conn))
+    figures = load_figures(conn, win)
+    note = render.build(figures, None)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "note.txt").write_text(render.text(note), encoding="utf-8")
+    (out_dir / "note.html").write_text(render.html_body(note), encoding="utf-8")
+    return out_dir / "note.html"

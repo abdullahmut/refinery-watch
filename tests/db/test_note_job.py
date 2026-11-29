@@ -1,0 +1,258 @@
+import json
+from collections.abc import Iterator
+from datetime import datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from tests.db.helpers import add_document, insert_raw_outage, open_in_schema, unit_id
+from tests.llm.fake_api import FakeMessagesAPI, response
+from tests.mail.fake_resend import FakeMailer
+
+from refinery_watch.db.connect import Conn
+from refinery_watch.db.events import database_now
+from refinery_watch.llm.client import CappedClient
+from refinery_watch.llm.pricing import SUMMARY_MODEL
+from refinery_watch.mail.resend import SendResult
+from refinery_watch.note import job, render
+from refinery_watch.note.queries import load_figures, window
+
+pytestmark = pytest.mark.integration
+
+SENDER = "Notes <notes@example.test>"
+TO = ("desk@example.test",)
+
+
+@pytest.fixture
+def owner(seeded_schema: str, pg_server: str) -> Iterator[Conn]:
+    conn = open_in_schema(pg_server, seeded_schema)
+    yield conn
+    conn.rollback()
+    conn.close()
+
+
+@pytest.fixture
+def app(seeded_schema: str, app_url: str) -> Iterator[Conn]:
+    conn = open_in_schema(app_url, seeded_schema)
+    yield conn
+    conn.rollback()
+    conn.close()
+
+
+def source(
+    conn: Conn, event_id: int, doc: int, kind: str = "company_statement", role: str = "primary"
+) -> None:
+    conn.execute(
+        "INSERT INTO event_source (outage_event_id, raw_document_id, role, source_kind, evidence)"
+        " VALUES (%s, %s, %s, %s, 'quoted text')",
+        (event_id, doc, role, kind),
+    )
+
+
+def seed(conn: Conn) -> dict[str, int]:
+    """One ongoing outage, one new, one new regulator-only, one restarted, and an EIA week."""
+    now = database_now(conn)
+    today = now.date()
+    ids: dict[str, int] = {}
+    ids["ongoing"] = insert_raw_outage(
+        conn,
+        start_date=today - timedelta(days=5),
+        expected_restart_date=today - timedelta(days=1),
+        known_at=now - timedelta(days=3),
+    )
+    source(conn, ids["ongoing"], add_document(conn, 1))
+    ids["new"] = insert_raw_outage(
+        conn,
+        refinery_id="R9003",
+        refinery_unit_id=unit_id(conn, "R9003", "HCU"),
+        capacity_affected_kbd=Decimal("55.5"),
+        start_date=today,
+        expected_restart_date=today + timedelta(days=3),
+        confidence="medium",
+        known_at=now - timedelta(hours=1),
+    )
+    source(conn, ids["new"], add_document(conn, 2))
+    source(conn, ids["new"], add_document(conn, 3), role="corroboration")
+    ids["regulator"] = insert_raw_outage(
+        conn,
+        refinery_id="R9003",
+        refinery_unit_id=unit_id(conn, "R9003", "CDU"),
+        start_date=today,
+        known_at=now - timedelta(hours=1),
+    )
+    source(conn, ids["regulator"], add_document(conn, 4), "regulator")
+    ids["fcc"] = insert_raw_outage(
+        conn,
+        refinery_unit_id=unit_id(conn, "R9001", "FCC"),
+        capacity_affected_kbd=80,
+        start_date=today - timedelta(days=10),
+        known_at=now - timedelta(days=4),
+    )
+    source(conn, ids["fcc"], add_document(conn, 5))
+    ids["restart"] = insert_raw_outage(
+        conn,
+        event_type="restart",
+        ends_event_id=ids["fcc"],
+        refinery_unit_id=unit_id(conn, "R9001", "FCC"),
+        capacity_affected_kbd=None,
+        capacity_basis="not_stated",
+        start_date=today - timedelta(days=1),
+        known_at=now - timedelta(hours=2),
+    )
+    source(conn, ids["restart"], add_document(conn, 6))
+    for observed, value in ((today - timedelta(days=12), "90.1"), (today - timedelta(5), "91.2")):
+        conn.execute(
+            "INSERT INTO price (series, observed_on, value, unit, source_id)"
+            " VALUES ('eia.us_refinery_utilisation_pct', %s, %s, 'percent', 'eia_wpsr')",
+            (observed, Decimal(value)),
+        )
+    conn.commit()
+    return ids
+
+
+def as_of_now(conn: Conn) -> datetime:
+    now = database_now(conn)
+    conn.commit()
+    return now
+
+
+def test_figures_split_new_ongoing_and_restarted(owner: Conn, app: Conn) -> None:
+    ids = seed(owner)
+    figures = load_figures(app, window(app, as_of_now(app)))
+    assert [r["chain_id"] for r in figures.new] == [ids["new"]]
+    assert [r["chain_id"] for r in figures.ongoing] == [ids["ongoing"]]
+    assert [r["chain_id"] for r in figures.restarted] == [ids["restart"]]
+    assert figures.ongoing[0]["overdue"] is True
+    assert [r["chain_id"] for r in figures.restarting] == [ids["new"]]
+    t = figures.totals
+    assert t["offline_kbd"] == Decimal("255.5")
+    assert t["open_count"] == 2
+    assert t["new_count"] == 1
+    assert t["new_kbd"] == Decimal("55.5")
+    assert t["restarted_count"] == 1
+    assert t["regulator_only_count"] == 1
+    assert figures.restarted[0]["days_down"] == 9
+    assert figures.source_totals[ids["new"]] == 2
+    assert [s.url for s in figures.sources[ids["new"]]] == [
+        "https://example.test/2",
+        "https://example.test/3",
+    ]
+    assert figures.eia[0]["value"] == Decimal("91.2")
+    assert figures.eia[0]["change"] == Decimal("1.1")
+    assert figures.window.first_note is True
+
+
+def test_every_number_in_the_body_is_a_database_value(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    figures = load_figures(app, window(app, as_of_now(app)))
+    body = render.text(render.build(figures, None))
+    assert "255.5 kb/d across 2 outages" in body
+    assert "Testville Refinery, United States. CDU, unplanned, 200 kb/d (stated)." in body
+    assert "Samplebay Refinery, Singapore. HCU, unplanned, 55.5 kb/d (stated)." in body
+    assert "Back " in body and "down 9 days" in body
+    assert "91.2 percent, was 90.1 (+1.1)." in body
+    assert "Regulator-only reports, not counted: 1." in body
+    assert "[1] Fixture source" in body
+    assert "https://example.test/2" in body
+
+
+def summary_answer(one: str, two: str) -> dict[str, Any]:
+    text = json.dumps({"sentence_one": one, "sentence_two": two})
+    return response(text, model=SUMMARY_MODEL, input_tokens=900, output_tokens=60)
+
+
+def client_for(*answers: dict[str, Any]) -> tuple[CappedClient, FakeMessagesAPI]:
+    api = FakeMessagesAPI(*answers)
+    return CappedClient(api, cap_usd=Decimal("1.50"), cap_tz="UTC", timeout_s=30.0), api
+
+
+def note_row(conn: Conn) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT status, summary, summary_model, summary_cost_usd, provider_message_id, body_text"
+        " FROM note ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    conn.commit()
+    assert row is not None
+    return dict(row)
+
+
+def test_a_run_sends_once_with_a_checked_summary_and_logs_its_cost(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    client, api = client_for(
+        summary_answer(
+            "Refineries have 255.5 kb/d offline across 2 outages.",
+            "The largest new outage is Samplebay Refinery HCU at 55.5 kb/d.",
+        )
+    )
+    mailer = FakeMailer()
+    assert job.run(app, client, mailer, SENDER, TO) == "sent"
+    row = note_row(app)
+    assert row["status"] == "sent"
+    assert row["summary"].startswith("Refineries have 255.5 kb/d offline")
+    assert row["summary_model"] == SUMMARY_MODEL
+    assert row["summary_cost_usd"] > 0
+    assert row["provider_message_id"] == "msg_0001"
+    email, key = mailer.sent[0]
+    assert email.to == TO
+    assert "255.5 kb/d offline, 1 new, 1 back" in email.subject
+    assert row["summary"] in email.text
+    assert key.startswith("refinery-watch-note-")
+    user = api.calls[0]["messages"][0]["content"]
+    assert "quoted text" not in user
+    assert job.run(app, client, mailer, SENDER, TO) == "already_sent"
+    assert len(mailer.sent) == 1
+    spend = app.execute("SELECT llm_spend_usd(now() - interval '1 day', now()) AS usd").fetchone()
+    app.commit()
+    assert spend is not None and spend["usd"] == row["summary_cost_usd"]
+
+
+def test_a_summary_with_an_invented_number_falls_back(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    client, _ = client_for(
+        summary_answer("About 260 kb/d is offline across 2 outages.", "Nothing else changed.")
+    )
+    assert job.run(app, client, FakeMailer(), SENDER, TO) == "sent"
+    row = note_row(app)
+    assert row["summary"] is None
+    assert row["summary_model"] == SUMMARY_MODEL
+    assert render.FALLBACK in row["body_text"]
+
+
+def test_no_summary_and_a_failed_send(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    failed = FakeMailer([SendResult(False, None, 422, "422 validation_error", 1)])
+    assert job.run(app, None, failed, SENDER, TO) == "send_failed"
+    row = note_row(app)
+    assert row["status"] == "send_failed"
+    assert row["summary_model"] is None
+    status = app.execute(
+        "SELECT status, error FROM job_run WHERE job = 'note' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    app.commit()
+    assert status == {"status": "failed", "error": "send_failed"}
+    assert job.run(app, None, FakeMailer(), SENDER, TO) == "sent"
+
+
+def test_the_next_note_counts_from_the_last_sent_one(owner: Conn, app: Conn) -> None:
+    ids = seed(owner)
+    assert job.run(app, None, FakeMailer(), SENDER, TO) == "sent"
+    win = window(app, as_of_now(app) + timedelta(days=1))
+    app.commit()
+    assert win.first_note is False
+    figures = load_figures(app, win)
+    assert figures.new == []
+    assert {r["chain_id"] for r in figures.ongoing} == {ids["ongoing"], ids["new"]}
+    assert figures.restarted == []
+
+
+def test_preview_writes_both_parts_and_stores_nothing(
+    owner: Conn, app: Conn, tmp_path: Path
+) -> None:
+    seed(owner)
+    path = job.preview(app, tmp_path)
+    assert path.read_text(encoding="utf-8").startswith("<div")
+    assert "NEW OUTAGES" in (tmp_path / "note.txt").read_text(encoding="utf-8")
+    count = app.execute("SELECT count(*) AS n FROM note").fetchone()
+    app.commit()
+    assert count == {"n": 0}

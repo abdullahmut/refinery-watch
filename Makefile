@@ -2,7 +2,7 @@
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := test
-.PHONY: up down test test-integration lint tf-check golden-score deploy backup restore
+.PHONY: up down test test-integration lint tf-check golden-score note-preview note-send deploy backup restore
 
 test:
 	uv run --locked pytest -m "not integration" --cov --cov-report=term-missing --cov-fail-under=0
@@ -17,6 +17,15 @@ lint:
 
 golden-score:
 	uv run --locked python -m refinery_watch.extract.golden $(ARGS)
+
+# Writes note.txt and note.html with no model call, no send and no row. OUT must be outside the repo.
+note-preview:
+	[ -n "$(OUT)" ] || { echo "note-preview: give OUT=DIR, outside the repository" >&2; exit 2; }
+	uv run --locked python -m refinery_watch.note preview --out "$(OUT)"
+
+# Sends a real email to NOTE_RECIPIENTS. Operator only.
+note-send:
+	uv run --locked python -m refinery_watch.note send $(ARGS)
 
 tf-check:
 	terraform -chdir=infra/terraform fmt -check -recursive -diff

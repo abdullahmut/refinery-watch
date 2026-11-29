@@ -35,6 +35,7 @@ _FALL: Final = re.compile(
     re.IGNORECASE,
 )
 _INNER_STOP: Final = re.compile(r"[.!?]\s")
+_UTILISATION: Final = re.compile(r"\butili[sz]ation\b|\bruns?\b|\bEIA\b", re.IGNORECASE)
 
 Sentence = Annotated[str, StringConstraints(min_length=10, max_length=SENTENCE_MAX)]
 
@@ -112,7 +113,7 @@ def _move_ok(sentence: str, data: dict[str, Any]) -> bool:
     move = data.get("us_refinery_utilisation_move")
     if not isinstance(change, str) or not isinstance(move, str):
         return True
-    if change not in _NUMBER.findall(sentence):
+    if change not in _NUMBER.findall(sentence) and not _UTILISATION.search(sentence):
         return True
     return move.lower() in sentence.lower()
 

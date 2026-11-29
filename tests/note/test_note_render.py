@@ -151,6 +151,10 @@ def test_a_summary_must_follow_the_direction_of_change() -> None:
     assert refusal(rose, down) == "direction"
     assert refusal(climbed, down) == "move"
     assert refusal(was_up, down) == "move"
+    no_number = summary(one, "US refinery utilisation climbed to 91.2 percent.")
+    went_up = summary(one, "US utilisation went up to 91.2 percent.")
+    assert refusal(no_number, down) == "move"
+    assert refusal(went_up, down) == "move"
     assert check(was_up, facts(eia_figures("up", "1.1"))) is not None
 
 

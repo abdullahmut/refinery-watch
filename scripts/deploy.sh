@@ -65,7 +65,8 @@ pull_and_check() {
   if [ "$revision" != "$head" ]; then
     die "image is from commit $revision but $REPO_DIR is at $head. Check out the release tag first."
   fi
-  docker run --rm --network none --memory 192m "$ref" refinery_watch.sources --help >/dev/null \
+  docker run --rm --network none --memory 192m "$ref" python -m refinery_watch.sources --help \
+    >/dev/null \
     || die "image failed to start its job entry point"
 }
 

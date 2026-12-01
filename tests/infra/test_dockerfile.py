@@ -44,9 +44,9 @@ def test_runs_as_a_non_root_user() -> None:
     assert DOCKERFILE.rindex("USER ") > DOCKERFILE.rindex("COPY ")
 
 
-def test_entrypoint_runs_a_package_module() -> None:
-    assert instructions("ENTRYPOINT") == ['["python", "-m"]']
-    assert instructions("CMD")[0].startswith('["refinery_watch.')
+def test_no_entrypoint_so_the_job_command_is_passed_whole() -> None:
+    assert instructions("ENTRYPOINT") == []
+    assert instructions("CMD") == ['["python", "-m", "refinery_watch.sources", "--help"]']
 
 
 def test_build_context_is_an_allow_list() -> None:

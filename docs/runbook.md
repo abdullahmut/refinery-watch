@@ -184,6 +184,8 @@ Verify with `uptime` after login.
 Symptom: a release is ready to run, or the running release is bad.
 
 Every box runs jobs from one image, named by digest in `/etc/refinery-watch/image` (record 034).
+The image has no entry point. A job passes its whole command:
+`docker run IMAGE python -m refinery_watch.<module> [args]`.
 Jobs are short-lived containers, so a deploy restarts nothing: the next job run uses the new image.
 Deploy outside 01:00 to 03:00 UTC, which holds the note.
 

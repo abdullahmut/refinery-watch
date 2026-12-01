@@ -101,7 +101,8 @@ def test_a_first_deploy_records_the_ref_and_no_previous(box: Box) -> None:
     assert box.ref("image") == REF_A + "\n"
     assert box.ref("image.previous") == ""
     assert f"docker pull --quiet {REF_A}" in box.calls()
-    assert any(c.startswith("docker run --rm --network none --memory 192m") for c in box.calls())
+    smoke = f"docker run --rm --network none --memory 192m {REF_A} python -m refinery_watch.sources"
+    assert f"{smoke} --help" in box.calls()
     assert re.fullmatch(rf"\S+Z deploy {re.escape(REF_A)}\n", box.ref("deploy.log"))
 
 

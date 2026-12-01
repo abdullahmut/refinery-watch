@@ -207,3 +207,20 @@ def test_an_unknown_start_is_flagged_on_every_section() -> None:
     assert "Since 29 Nov (start date not reported)." in body
     assert "start date not reported." in body
     assert "down 3 days" not in body
+
+
+def test_a_restarting_line_shows_event_type_and_start() -> None:
+    row = outage(
+        unit="VDU",
+        event_type="planned",
+        start_date=date(2026, 11, 20),
+        expected_restart_date=date(2026, 12, 3),
+    )
+    body = render.text(render.build(figures(new=[], restarting=[row]), None))
+    assert (
+        "Samplebay Refinery, Singapore. VDU, planned, 55.5 kb/d (stated)."
+        " Since 20 Nov. Expected back by 3 Dec. Confidence medium."
+    ) in body
+    unknown = outage(start_unknown=True, expected_restart_date=date(2026, 12, 3))
+    body = render.text(render.build(figures(new=[], restarting=[unknown]), None))
+    assert "Since 29 Nov (start date not reported). Expected back by 3 Dec." in body

@@ -116,7 +116,8 @@ RESTARTING_SQL: Final = _sql(
     """
 WITH kept AS (@KEPT@)
 SELECT o.chain_id, r.name AS refinery, r.country, @UNIT_o@,
-       o.capacity_affected_kbd AS kbd, o.capacity_basis, o.expected_restart_date, o.confidence
+       o.event_type, o.capacity_affected_kbd AS kbd, o.capacity_basis,
+       o.start_date, o.start_unknown, o.expected_restart_date, o.confidence
 FROM outage_as_of(%(as_of)s) o
 JOIN kept k ON k.chain_id = o.chain_id
 JOIN refinery r ON r.id = o.refinery_id

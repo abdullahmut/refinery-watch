@@ -142,9 +142,13 @@ def _restarted_line(figures: Figures, refs: Refs, row: dict[str, Any]) -> Line:
 
 
 def _restarting_line(figures: Figures, refs: Refs, row: dict[str, Any]) -> Line:
+    since = day(row["start_date"])
+    if row["start_unknown"]:
+        since += " (start date not reported)"
     text = (
-        f"{row['refinery']}, {row['country']}. {row['unit']}, {kbd(row)}."
-        f" Expected back by {day(row['expected_restart_date'])}. Confidence {row['confidence']}."
+        f"{row['refinery']}, {row['country']}. {row['unit']}, {row['event_type']}, {kbd(row)}."
+        f" Since {since}. Expected back by {day(row['expected_restart_date'])}."
+        f" Confidence {row['confidence']}."
     )
     found, more = _sources(figures, refs, int(row["chain_id"]), 1)
     return Line(text, found, more)

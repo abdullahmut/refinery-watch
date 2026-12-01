@@ -15,6 +15,9 @@ commands and how to verify.
 - [Reset the laptop database](#reset-the-laptop-database): clean local start.
 - [Create the R2 buckets and tokens](#create-the-r2-buckets-and-tokens): first object store setup.
 - [Flare signal](#flare-signal): first setup, and when a flare job fails.
+- [Scheduled jobs and pings](#scheduled-jobs-and-pings): the crontabs, the wrapper, Healthchecks.
+- [Backups and restores](#backups-and-restores): the nightly dump, the monthly restore test, a
+  rebuild.
 
 ## Provision a fresh stack
 
@@ -146,8 +149,8 @@ Unattended upgrades install kernel fixes but never reboot. Once a week, on each 
 ls /var/run/reboot-required
 ```
 
-If the file exists, reboot outside 01:00 to 03:00 UTC, which holds the note job. Do ingest and app
-first and data last, and wait for each to answer on SSH before the next:
+If the file exists, reboot outside 01:00 to 04:00 UTC, which holds the note and the backup. Do
+ingest and app first and data last, and wait for each to answer on SSH before the next:
 
 ```
 sudo reboot
@@ -592,9 +595,10 @@ Run these in order, by hand.
    than 1,000 quiet scored plant-days.
 6. `python -m refinery_watch.flare alert` on app. This is a dry run. It prints the subject and body
    of each alert that would go out, and writes and sends nothing. Read the output.
-7. Add the cron lines: `flare fetch` on ingest every 3 hours at minute 40 under the
-   ingest job lock, and `flare alert --send` on app every 30 minutes with its own lock and a 128 MB
-   limit.
+7. `flare fetch` is already in `infra/cron/ingest.cron`, every 3 hours at minute 40 under the
+   ingest job lock. Until step 2 clears the sources it exits 3, so leave `HC_URL_FLARE` empty until
+   then. `flare alert --send` is not in the crontab yet. Add it to `infra/cron/app.cron` by pull
+   request: every 30 minutes, with its own lock and a 128 MB limit.
 
 Exit codes: 0 ok, 1 failed, 2 setting or usage, 3 refused. Each job writes a `job_run` row.
 
@@ -618,6 +622,177 @@ Exit codes: 0 ok, 1 failed, 2 setting or usage, 3 refused. Each job writes a `jo
 
 ### Limits
 
-The fetch holds one FIRMS reply at a time, 5 MB at most, inside the 192 MB container limit specified
-for each ingest job, which is not set in Compose yet. Nothing else runs at the same time. The
+The fetch holds one FIRMS reply at a time, 5 MB at most, inside the 192 MB container limit that
+`infra/ops/in-image.sh` sets for each ingest job. Nothing else runs at the same time. The
 alert job runs on app with a 128 MB limit. No statistics run in Python.
+
+## Scheduled jobs and pings
+
+Symptom: setting up the schedule on a box, or a Healthchecks alert says a job failed or is late.
+
+Likely cause: first setup, a failing job, a box that is down, or a lock held by a stuck run.
+
+Every job runs from host cron (record 030) at a fixed UTC time. Each Droplet has one file in
+`infra/cron/`, installed as `/etc/cron.d/refinery-watch`:
+
+| Job | Droplet | Schedule (UTC) | Lock | Ping key |
+| --- | --- | --- | --- | --- |
+| fetch hp_news | ingest | minute 5 of every hour except 01 | ingest | `HC_URL_FETCH` |
+| fetch hp_refining | ingest | minute 15, same hours | ingest | `HC_URL_FETCH` |
+| fetch gdelt_doc | ingest | minute 25, same hours | ingest | `HC_URL_FETCH` |
+| fetch eia_wpsr | ingest | minute 35, same hours | ingest | `HC_URL_FETCH` |
+| flare fetch and score | ingest | 00:40, then every 3 hours | ingest | `HC_URL_FLARE` |
+| extract | app | minute 45 of every hour except 01 | extract | `HC_URL_EXTRACT` |
+| note | app | 02:00, retries 02:20 and 03:00 | note | `HC_URL_NOTE` |
+| backup | data | 03:30 | backup | `HC_URL_BACKUP` |
+
+02:00 UTC is 06:00 Asia/Dubai all year, since Dubai has no daylight saving. Times are UTC because
+the host clock is UTC: cloud-init sets `Etc/UTC`, and the install script refuses any other zone.
+No line uses `CRON_TZ`. A source that is run again inside its own fetch interval logs
+`status=skipped` and fetches nothing, so the hourly slots are safe.
+
+Each line calls `infra/ops/job.sh`. It waits up to 50 minutes for the job's `flock` lock, loads
+`/opt/refinery-watch/.env`, pings Healthchecks, runs the command and appends all output to
+`/var/log/refinery-watch/<job>.log`. logrotate keeps 14 days. Container jobs run through
+`infra/ops/in-image.sh`, which starts the image named in `/etc/refinery-watch/image` with a memory
+limit of 192 MB on ingest and 256 MB on app. That file holds one digest-pinned reference and is
+written by the deploy (record 034). Exit codes: the job's own, 2 for a missing env file, 75 when
+the lock stayed busy.
+
+Install, as root on the Droplet, after `.env` and the image file are in place:
+
+```
+cd /opt/refinery-watch
+sudo infra/ops/install-cron.sh <ingest|app|data>
+```
+
+Healthchecks (record 060): create one check per ping key in the table, on the box's schedule with
+a grace time of 30 minutes, and paste each ping URL into the `.env` of the box that runs the job.
+Write it in an editor, never on a command line. The URL holds the check's token. The wrapper never
+prints it and removes it from the environment before the job starts. An empty key means no ping
+and one `no ping` line in the job log.
+
+Verify on each box:
+
+```
+cat /etc/cron.d/refinery-watch
+date +%Z
+ls -l /var/log/refinery-watch/
+tail -n 20 /var/log/refinery-watch/<job>.log
+```
+
+`date` prints `UTC`. After the first scheduled run, each log has a `start:` and an `end: exit=0`
+line, and the check in Healthchecks shows a ping. To run one job now, copy its line from the cron
+file and run the command part as `deploy`.
+
+When an alert comes:
+
+- **Failed.** Read the job's log. The `/fail` ping body says the exit code. Exit 2 is a setting:
+  the log names the missing key. Exit 3 is a refusal, such as a source whose robots status is not
+  cleared.
+- **Late, with no ping at all.** The box is down, cron is not running, or the crontab is missing.
+  Check `systemctl is-active cron` and the file above.
+- **Exit 75.** The previous run of a job on the same lock is stuck. Find it with `docker ps` and
+  read its log before stopping it.
+
+## Backups and restores
+
+Symptom: setting up the nightly backup, the monthly restore test, or rebuilding the data Droplet.
+
+Likely cause: first setup, a scheduled test, or lost data.
+
+At 03:30 UTC the data box runs `infra/ops/backup.sh` (record 033). It runs `pg_dump -Fc` inside the
+Postgres container, reads the row count of every table from the dump into a manifest, encrypts the
+dump with age to `BACKUP_AGE_RECIPIENT`, and uploads both files to the backup bucket with curl:
+
+```
+daily/refinery_watch-<yyyymmddThhmmssZ>.dump.age
+daily/refinery_watch-<yyyymmddThhmmssZ>.manifest.tsv
+```
+
+On the first of the month the same two files also go under `monthly/`. The bucket's lifecycle
+rules delete `daily/` after 14 days and `monthly/` after 400 days (see "Create the R2 buckets and
+tokens"). The manifest holds only table names and counts, so it is not encrypted.
+
+Set up the key once, on the laptop. The private key never goes on a VM:
+
+```
+age-keygen -o refinery-watch-backup.key
+```
+
+It prints the public key, `age1...`. Put that in the data `.env` as `BACKUP_AGE_RECIPIENT`. Keep the
+private key file in two offline places. Losing it loses every backup.
+
+Run a backup now, on the data box, through the same wrapper as cron:
+
+```
+cd /opt/refinery-watch
+infra/ops/job.sh --lock backup --hc BACKUP backup -- infra/ops/backup.sh
+tail -n 20 /var/log/refinery-watch/backup.log
+```
+
+The log ends with `backup: done, <n> tables` and `end: exit=0`.
+
+### Restore safety rule
+
+`infra/ops/restore.sh` never drops or overwrites a database:
+
+- The target must start with `restore_` and must not exist. The script creates it.
+- The production name, `PG_DATABASE` or `refinery_watch`, is refused unless `--force-prod` is
+  given. Even then the database must exist and hold no tables, as it does on a rebuilt data box
+  right after the init script. A database with tables is never written to.
+
+After `pg_restore` the script counts the rows of every table and compares them with the manifest.
+Any difference exits 1 and lists the tables. Exit 3 means the safety rule refused.
+
+### Monthly restore test
+
+On the laptop, with the local stack up (`make up`). Download the latest `daily/` dump and its
+manifest from the R2 dashboard into one folder outside the repo. The laptop holds no backup key,
+so do not add one. Then:
+
+```
+PG_CONTAINER=refinery-watch-local-postgres-1 bash infra/ops/restore.sh --target restore_<yyyymmdd> --identity <path to refinery-watch-backup.key> --file <folder>/refinery_watch-<stamp>.dump.age
+```
+
+Verify: the output says `restore: restore_<yyyymmdd> matches the manifest`. Then drop the test
+database:
+
+```
+docker exec -i -u postgres refinery-watch-local-postgres-1 psql -d postgres <<'SQL'
+DROP DATABASE restore_<yyyymmdd>;
+SQL
+```
+
+Delete the downloaded files. Write the date and the table count in this entry. Recorded value:
+none yet.
+
+### Rebuild the data Droplet from a backup
+
+Start Postgres on the new box as in "Start Postgres on the data Droplet". The init script creates
+an empty `refinery_watch`. Do not run the migrations: the dump holds the schema.
+
+The backup key must not go on the box, so the dump travels under a one-time key. On the laptop,
+download the dump and its manifest from the R2 dashboard into a new folder `transfer/`, outside
+the repo, then:
+
+```
+age-keygen -o transfer.key
+mv transfer/refinery_watch-<stamp>.dump.age backup.dump.age
+age -d -i <path to refinery-watch-backup.key> backup.dump.age | age -r <public key printed above> -o transfer/refinery_watch-<stamp>.dump.age
+rm backup.dump.age
+```
+
+Copy `transfer/` and `transfer.key` to `/opt/refinery-watch/` on the box with `scp`. Then on the
+box:
+
+```
+cd /opt/refinery-watch
+infra/ops/restore.sh --target refinery_watch --force-prod --identity transfer.key --file transfer/refinery_watch-<stamp>.dump.age
+rm -rf transfer transfer.key
+```
+
+Delete `transfer/` and `transfer.key` on the laptop too.
+
+Verify: the output says `restore: refinery_watch matches the manifest`. Then run a backup by hand
+as above and install the crontab.

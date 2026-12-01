@@ -157,6 +157,8 @@ def test_a_source_is_off_the_schedule_only_while_it_is_not_cleared() -> None:
         status = {row["source_id"]: row["robots_status"] for row in csv.DictReader(f)}
     for source in NOT_SCHEDULED:
         assert not robots_cleared(status[source]), f"{source} is cleared: add it to ingest.cron"
+    for source in set(get_args(SourceName)) - NOT_SCHEDULED:
+        assert robots_cleared(status[source]), f"{source} is scheduled but not cleared"
 
 
 def test_app_runs_extraction_and_the_note_with_their_own_locks() -> None:

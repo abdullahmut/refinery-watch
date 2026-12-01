@@ -96,6 +96,23 @@ def test_an_unquoted_hash_is_named_by_key_and_never_shows_the_value(tmp_path: Pa
     assert "tail-" not in result.stdout + result.stderr
 
 
+def test_a_later_clean_line_clears_the_warning(tmp_path: Path) -> None:
+    path = full_env(tmp_path, EIA_API_KEY="a #x")
+    with path.open("ab") as f:
+        f.write(b"EIA_API_KEY=b\n")
+    result = check(path)
+    assert result.returncode == 0, result.stderr
+    assert "WARN" not in result.stdout + result.stderr
+
+
+def test_a_later_cut_line_still_warns(tmp_path: Path) -> None:
+    path = full_env(tmp_path)
+    with path.open("ab") as f:
+        f.write(b"EIA_API_KEY=b #x\n")
+    result = check(path)
+    assert "WARN: EIA_API_KEY has an unquoted ' #'" in result.stderr
+
+
 def test_no_warning_without_an_unquoted_hash(tmp_path: Path) -> None:
     result = check(full_env(tmp_path))
     assert "WARN" not in result.stdout + result.stderr

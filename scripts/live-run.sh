@@ -41,7 +41,7 @@ REQUIRED=(
 
 load_env() {
   [ -f "$ENV_FILE" ] || { echo "live-run: $ENV_FILE not found. Copy .env.example and fill it in." >&2; return 2; }
-  local line key value
+  local line key value kept k
   while IFS= read -r line || [ -n "$line" ]; do
     while [[ "$line" == *$'\r' ]]; do line="${line%$'\r'}"; done
     case "$line" in ''|'#'*) continue ;; esac
@@ -57,6 +57,10 @@ load_env() {
       echo "live-run: $key in $ENV_FILE is ignored" >&2
       continue
     fi
+    # A later line for the same key replaces the value, so it also clears a warning.
+    kept=()
+    for k in ${CUT_KEYS[@]+"${CUT_KEYS[@]}"}; do [ "$k" = "$key" ] || kept+=("$k"); done
+    CUT_KEYS=(${kept[@]+"${kept[@]}"})
     if [[ "$value" =~ ^\"([^\"]*)\"[[:space:]]*(#.*)?$ ]]; then
       value="${BASH_REMATCH[1]}"
     elif [[ "$value" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then

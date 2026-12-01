@@ -141,6 +141,8 @@ bash scripts/live-run.sh --check        # checks .env only
 `scripts/live-run.sh` stops at the first failing step and names it. It refuses a `PG_HOST` that
 is not loopback, and it needs every key it lists, including a read-write token for the raw
 bucket.
+An unquoted ` #` starts a comment, and `--check` warns about every key that has one, inline
+comments included. Quote such values or put comments on their own line.
 
 Copy `.env.example` to `.env` before `make up`. It lists every key the code reads. Secrets are empty and defaults are
 filled in. The local stack needs `POSTGRES_PASSWORD`, `PG_OWNER_PASSWORD` and `PG_APP_PASSWORD`. The

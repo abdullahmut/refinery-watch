@@ -5,7 +5,7 @@ import io
 import math
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Final, Literal, cast
 
@@ -15,9 +15,14 @@ from refinery_watch.sources.http import FetchError
 
 SOURCE_ID: Final = "nasa_firms"
 BASE: Final = "https://firms.modaps.eosdis.nasa.gov"
-Satellite = Literal["SNPP", "NOAA20"]
+Satellite = Literal["SNPP", "NOAA20", "NOAA21"]
 Product = Literal["NRT", "SP"]
-SATELLITES: Final[tuple[Satellite, ...]] = ("SNPP", "NOAA20")
+SATELLITES: Final[tuple[Satellite, ...]] = ("SNPP", "NOAA20", "NOAA21")
+# S-NPP NRT ended on 2 Nov 2026. From that UTC day a day is scored on NOAA-20 and NOAA-21;
+# before it, on S-NPP and NOAA-20, which have standard products for backfill. The SQL function
+# flare_satellites holds the same date.
+NOAA21_FROM: Final = date(2026, 11, 2)
+LIVE_SATELLITES: Final[tuple[Satellite, ...]] = ("NOAA20", "NOAA21")
 LIVE_RANGE_DAYS: Final = 2
 BACKFILL_RANGE_DAYS: Final = 5  # days per backfill request
 MAX_RANGE_DAYS: Final = 5
@@ -51,6 +56,20 @@ class Detection:
 
 class FirmsResponseError(ValueError):
     """FIRMS answered with something that is not the expected CSV. The text holds no key."""
+
+
+def satellites_for(day: date) -> tuple[Satellite, Satellite]:
+    """The two satellites a UTC day is scored on."""
+    return ("NOAA20", "NOAA21") if day >= NOAA21_FROM else ("SNPP", "NOAA20")
+
+
+def satellite_days(satellite: Satellite, first: date, last: date) -> tuple[date, date] | None:
+    """The part of first..last on which the satellite is used, or None."""
+    if satellite == "SNPP":
+        last = min(last, NOAA21_FROM - timedelta(days=1))
+    elif satellite == "NOAA21":
+        first = max(first, NOAA21_FROM)
+    return (first, last) if first <= last else None
 
 
 def source_name(satellite: Satellite, product: Product) -> str:

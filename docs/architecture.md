@@ -119,7 +119,7 @@ A separate append-only store, so a satellite signal never sits next to capacity
 | Table | Holds |
 | --- | --- |
 | `plant_footprint` | outline per plant: OSM polygon, OSM bounds, or a flagged point and radius |
-| `flare_detection` | VIIRS detections inside a footprint, per satellite (SNPP, NOAA-20) and product |
+| `flare_detection` | VIIRS detections inside a footprint, per satellite (SNPP, NOAA-20, NOAA-21) and product |
 | `flare_coverage` | which plant, day, satellite and product were fetched |
 | `flare_day` | daily count, radiative power sum, baseline and z score, with `known_at` and `available_at` |
 | `flare_threshold` | the signal and alert thresholds, each with its `known_at` |

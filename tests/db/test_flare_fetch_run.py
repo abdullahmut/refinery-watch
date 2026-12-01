@@ -78,22 +78,22 @@ def test_a_live_run_writes_detections_coverage_and_two_days(app: Conn) -> None:
     ).fetchall()
     assert [(r["day"], r["satellite"], r["product"]) for r in cover] == [
         (YESTERDAY, "NOAA20", "NRT"),
-        (YESTERDAY, "SNPP", "NRT"),
+        (YESTERDAY, "NOAA21", "NRT"),
         (TODAY, "NOAA20", "NRT"),
-        (TODAY, "SNPP", "NRT"),
+        (TODAY, "NOAA21", "NRT"),
     ]
     rows = days(app)
     assert [(r["day"], r["n_detections"], r["frp_sum_mw"]) for r in rows] == [
         (YESTERDAY, 3, Decimal("20.00")),
         (TODAY, 1, Decimal("8.00")),
     ]
-    assert rows[0]["products"] == ["NOAA20:NRT", "SNPP:NRT"]
+    assert rows[0]["products"] == ["NOAA20:NRT", "NOAA21:NRT"]
     assert all(r["backfilled"] is False and r["supersedes"] is None for r in rows)
     assert len(store.objects) == 2
     assert all(key.endswith(".csv") for key in store.objects)
     assert {str(r.url.path).split("/")[5] for r in net.requests} == {
-        "VIIRS_SNPP_NRT",
         "VIIRS_NOAA20_NRT",
+        "VIIRS_NOAA21_NRT",
     }
     assert all(r.url.path.endswith("/2/2026-11-11") for r in net.requests)
 
@@ -245,12 +245,12 @@ def test_without_footprints_the_run_fails_with_a_clear_note(
         conn.close()
 
 
-def test_live_plans_cover_both_satellites_yesterday_and_today() -> None:
+def test_live_plans_use_noaa20_and_noaa21_yesterday_and_today() -> None:
     box = QueryBox(BBox(-96, 29, -94, 30), ("R9001",))
     plans = live_plans([box], TODAY)
     assert [(p.satellite, p.product, p.start, p.range_days) for p in plans] == [
-        ("SNPP", "NRT", YESTERDAY, 2),
         ("NOAA20", "NRT", YESTERDAY, 2),
+        ("NOAA21", "NRT", YESTERDAY, 2),
     ]
     assert plans[0].days() == [YESTERDAY, TODAY]
 
@@ -258,7 +258,7 @@ def test_live_plans_cover_both_satellites_yesterday_and_today() -> None:
 def test_fetch_one_returns_the_detections_written_and_zero_for_a_known_reply(app: Conn) -> None:
     footprints = current_footprints(app)
     (box,) = query_boxes(footprints)
-    plan = live_plans([box], TODAY)[1]
+    plan = live_plans([box], TODAY)[0]
     fetcher, _, _ = make_fetcher(firms_handler())
     run_id = start_job(app)
     store = FakeStore()

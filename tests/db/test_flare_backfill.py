@@ -112,6 +112,16 @@ def test_a_missing_sp_entry_falls_back_to_nrt(app: Conn) -> None:
     assert {(p.satellite, p.product) for p in plans} == {("SNPP", "NRT"), ("NOAA20", "NRT")}
 
 
+def test_snpp_stops_and_noaa21_starts_on_2_november(app: Conn) -> None:
+    got = plan_view(app, date(2026, 10, 30), date(2026, 11, 4))
+    assert got == [
+        ("SNPP", "NRT", date(2026, 10, 30), 3),
+        ("NOAA20", "NRT", date(2026, 10, 30), 5),
+        ("NOAA21", "NRT", date(2026, 11, 2), 3),
+        ("NOAA20", "NRT", date(2026, 11, 4), 1),
+    ]
+
+
 def test_an_empty_range_gives_no_plans(app: Conn) -> None:
     assert plan_view(app, date(2026, 6, 5), date(2026, 6, 4)) == []
 

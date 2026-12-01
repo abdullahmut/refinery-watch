@@ -12,6 +12,7 @@ from tests.db.helpers import add_document
 from tests.netguard import block_network
 
 from refinery_watch.db.connect import Conn
+from refinery_watch.flare.firms import satellites_for
 from refinery_watch.flare.footprints import Location, write_footprint
 from refinery_watch.flare.geometry import radius_bbox
 from refinery_watch.flare.overpass import (
@@ -104,17 +105,18 @@ def add_detection_and_coverage(
     conn: Conn, footprint_id: int, day: date, known_at: str | None = None
 ) -> None:
     doc = add_document(conn, 900 + day.toordinal() % 10000)
+    satellite = satellites_for(day)[0]
     conn.execute(
         "INSERT INTO flare_detection (refinery_id, footprint_id, satellite, product, acquired_at,"
         " latitude, longitude, frp_mw, confidence, daynight, raw_document_id, known_at)"
-        " VALUES ('R9001', %s, 'SNPP', 'NRT', %s, 29.7, -95.0, 4.5, 'n', 'N', %s,"
+        " VALUES ('R9001', %s, %s, 'NRT', %s, 29.7, -95.0, 4.5, 'n', 'N', %s,"
         " coalesce(%s::timestamptz, now()))",
-        (footprint_id, f"{day} 07:42+00", doc, known_at),
+        (footprint_id, satellite, f"{day} 07:42+00", doc, known_at),
     )
     conn.execute(
         "INSERT INTO flare_coverage (refinery_id, day, satellite, product, raw_document_id,"
-        " known_at) VALUES ('R9001', %s, 'SNPP', 'NRT', %s, coalesce(%s::timestamptz, now()))",
-        (day, doc, known_at),
+        " known_at) VALUES ('R9001', %s, %s, 'NRT', %s, coalesce(%s::timestamptz, now()))",
+        (day, satellite, doc, known_at),
     )
 
 
@@ -122,11 +124,12 @@ def add_coverage(
     conn: Conn,
     day: date,
     document_id: int,
-    satellites: tuple[str, ...] = ("SNPP", "NOAA20"),
+    satellites: tuple[str, ...] | None = None,
     product: str = "NRT",
     refinery_id: str = "R9001",
 ) -> None:
-    for satellite in satellites:
+    """Coverage from the day's satellite pair unless `satellites` is given."""
+    for satellite in satellites if satellites is not None else satellites_for(day):
         conn.execute(
             "INSERT INTO flare_coverage (refinery_id, day, satellite, product, raw_document_id)"
             " VALUES (%s, %s, %s, %s, %s)",
@@ -140,12 +143,14 @@ def add_detection(
     day: date,
     frp: float,
     document_id: int,
-    satellite: str = "SNPP",
+    satellite: str | None = None,
     product: str = "NRT",
     hour: int = 7,
     minute: int = 0,
     refinery_id: str = "R9001",
 ) -> None:
+    """One detection, from the first satellite of the day's pair unless one is given."""
+    satellite = satellite or satellites_for(day)[0]
     conn.execute(
         "INSERT INTO flare_detection (refinery_id, footprint_id, satellite, product, acquired_at,"
         " latitude, longitude, frp_mw, confidence, daynight, raw_document_id)"
@@ -209,10 +214,13 @@ def firms_handler(
     snpp: bytes | None = None,
     empty: bytes | None = None,
     fail: dict[str, int] | None = None,
+    noaa21: bytes | None = None,
 ) -> Callable[[httpx.Request], httpx.Response]:
     """Serves the handmade CSVs by satellite. `fail` maps a path fragment to a status."""
     noaa20 = noaa20 if noaa20 is not None else handmade("firms_area_viirs_noaa20_nrt_handmade.csv")
     snpp = snpp if snpp is not None else handmade("firms_area_viirs_snpp_nrt_handmade.csv")
+    noaa21 = noaa21 if noaa21 is not None else handmade("firms_area_viirs_noaa21_nrt_handmade.csv")
+    bodies = {"VIIRS_NOAA20": noaa20, "VIIRS_NOAA21": noaa21, "VIIRS_SNPP": snpp}
     empty = empty if empty is not None else handmade("firms_area_empty_handmade.csv")
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -222,8 +230,8 @@ def firms_handler(
                 return httpx.Response(status, content=b"nope")
         if "-95." not in path:
             return httpx.Response(200, content=empty)
-        body = noaa20 if "VIIRS_NOAA20" in path else snpp
-        return httpx.Response(200, content=body)
+        name = next(n for n in bodies if n in path)
+        return httpx.Response(200, content=bodies[name])
 
     return handler
 

@@ -2,6 +2,7 @@ import math
 from collections.abc import Iterator, Sequence
 from datetime import UTC, date, datetime, timedelta
 
+import psycopg
 import pytest
 from tests.db.flare_helpers import (
     add_coverage,
@@ -15,6 +16,7 @@ from tests.db.flare_helpers import no_network as no_network
 from tests.db.helpers import add_document, open_in_schema
 
 from refinery_watch.db.connect import Conn
+from refinery_watch.flare.firms import NOAA21_FROM, satellites_for
 from refinery_watch.flare.score import write_days
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_network")]
@@ -108,6 +110,49 @@ def test_nothing_is_written_without_both_satellites(app_db: Conn) -> None:
     assert write_day(app_db, FIRST) is None
     add_coverage(app_db, FIRST, doc, satellites=("NOAA20",))
     assert write_day(app_db, FIRST) is not None
+
+
+def test_from_2_november_a_day_is_scored_on_noaa20_and_noaa21(app_db: Conn) -> None:
+    day = NOAA21_FROM
+    fp = add_footprint(app_db)
+    doc = add_document(app_db, 7004)
+    add_coverage(app_db, day, doc, satellites=("SNPP", "NOAA20"))
+    add_detection(app_db, fp, day, 50.0, doc, satellite="SNPP")
+    add_detection(app_db, fp, day, 5.0, doc, satellite="NOAA20", minute=3)
+    assert write_day(app_db, day) is None
+    add_coverage(app_db, day, doc, satellites=("NOAA21",))
+    add_detection(app_db, fp, day, 2.0, doc, satellite="NOAA21", minute=9)
+    assert write_day(app_db, day) is not None
+    row = current_day(app_db, day)
+    assert row["products"] == ["NOAA20:NRT", "NOAA21:NRT"]
+    assert (row["n_detections"], row["frp_sum_mw"]) == (2, 7)
+
+
+def test_before_2_november_noaa21_coverage_is_ignored(app_db: Conn) -> None:
+    day = NOAA21_FROM - timedelta(days=1)
+    fp = add_footprint(app_db)
+    doc = add_document(app_db, 7005)
+    add_coverage(app_db, day, doc, satellites=("SNPP", "NOAA20", "NOAA21"))
+    add_detection(app_db, fp, day, 4.0, doc, satellite="NOAA21")
+    assert write_day(app_db, day) is not None
+    row = current_day(app_db, day)
+    assert row["products"] == ["NOAA20:NRT", "SNPP:NRT"]
+    assert row["n_detections"] == 0
+
+
+@pytest.mark.parametrize(
+    "day", [NOAA21_FROM - timedelta(days=1), NOAA21_FROM, date(2020, 1, 1), date(2030, 1, 1)]
+)
+def test_the_sql_satellite_pair_matches_the_python_one(app_db: Conn, day: date) -> None:
+    row = app_db.execute("SELECT flare_satellites(%s) AS pair", (day,)).fetchone()
+    assert row is not None
+    assert sorted(row["pair"]) == sorted(satellites_for(day))
+
+
+def test_a_satellite_outside_the_three_is_refused(app_db: Conn) -> None:
+    doc = add_document(app_db, 7006)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        add_coverage(app_db, FIRST, doc, satellites=("AQUA",))
 
 
 def test_nothing_is_written_without_any_coverage(app_db: Conn) -> None:

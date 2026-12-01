@@ -35,7 +35,12 @@ def test_firms_fixtures_are_labelled_handmade(path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["firms_area_viirs_noaa20_nrt_handmade.csv", "firms_area_viirs_snpp_nrt_handmade.csv"]
+    "name",
+    [
+        "firms_area_viirs_noaa20_nrt_handmade.csv",
+        "firms_area_viirs_noaa21_nrt_handmade.csv",
+        "firms_area_viirs_snpp_nrt_handmade.csv",
+    ],
 )
 def test_area_fixtures_use_the_documented_viirs_columns(name: str) -> None:
     with (HANDMADE / name).open(encoding="utf-8", newline="") as handle:

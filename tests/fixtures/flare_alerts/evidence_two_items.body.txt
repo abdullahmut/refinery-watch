@@ -10,4 +10,4 @@ News or regulator item: yes.
 Outage near the date: unplanned at CDU 1, start 2026-11-11, confidence medium.
 Regulator record: Emissions event at flare, start 2026-11-12, confidence n/a.
 
-Signal only. Not a confirmed outage and not capacity. Cloud, satellite timing and small flares can hide flaring. Nearby fires can look like it. Times are Asia/Dubai. Detections: NASA FIRMS VIIRS (Suomi NPP, NOAA-20).
+Signal only. Not a confirmed outage and not capacity. Cloud, satellite timing and small flares can hide flaring. Nearby fires can look like it. Times are Asia/Dubai. Detections: NASA FIRMS VIIRS (NOAA-20 and NOAA-21; Suomi NPP before 2 Nov 2026).

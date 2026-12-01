@@ -29,7 +29,7 @@ ITEM_CHARS: Final = 80
 FOOTER: Final = (
     "Signal only. Not a confirmed outage and not capacity. Cloud, satellite timing and small"
     " flares can hide flaring. Nearby fires can look like it. Times are Asia/Dubai."
-    " Detections: NASA FIRMS VIIRS (Suomi NPP, NOAA-20)."
+    " Detections: NASA FIRMS VIIRS (NOAA-20 and NOAA-21; Suomi NPP before 2 Nov 2026)."
 )
 KIND_LABELS: Final = {
     "outage_near": "Outage near the date",

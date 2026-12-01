@@ -9,6 +9,8 @@ from refinery_watch.flare.firms import (
     BACKFILL_RANGE_DAYS,
     EXPECTED_COLUMNS,
     LIVE_RANGE_DAYS,
+    LIVE_SATELLITES,
+    NOAA21_FROM,
     Detection,
     FirmsResponseError,
     area_path,
@@ -17,6 +19,8 @@ from refinery_watch.flare.firms import (
     parse_availability,
     redacted,
     safe_note,
+    satellite_days,
+    satellites_for,
     source_name,
 )
 from refinery_watch.flare.geometry import BBox
@@ -59,7 +63,36 @@ def parse(text: str) -> list[Detection]:
 
 def test_source_names() -> None:
     assert source_name("NOAA20", "NRT") == "VIIRS_NOAA20_NRT"
+    assert source_name("NOAA21", "NRT") == "VIIRS_NOAA21_NRT"
     assert source_name("SNPP", "SP") == "VIIRS_SNPP_SP"
+    assert source_name("NOAA20", "SP") == "VIIRS_NOAA20_SP"
+
+
+def test_live_fetch_uses_noaa20_and_noaa21_only() -> None:
+    assert LIVE_SATELLITES == ("NOAA20", "NOAA21")
+
+
+@pytest.mark.parametrize(
+    ("day", "pair"),
+    [
+        (date(2026, 11, 1), ("SNPP", "NOAA20")),
+        (date(2026, 11, 2), ("NOAA20", "NOAA21")),
+        (date(2025, 6, 1), ("SNPP", "NOAA20")),
+        (date(2026, 12, 1), ("NOAA20", "NOAA21")),
+    ],
+)
+def test_the_satellite_pair_changes_on_2_november_2026(day: date, pair: tuple[str, str]) -> None:
+    assert date(2026, 11, 2) == NOAA21_FROM
+    assert satellites_for(day) == pair
+
+
+def test_satellite_days_clip_each_satellite_to_its_span() -> None:
+    first, last = date(2026, 10, 1), date(2026, 11, 30)
+    assert satellite_days("SNPP", first, last) == (first, date(2026, 11, 1))
+    assert satellite_days("NOAA20", first, last) == (first, last)
+    assert satellite_days("NOAA21", first, last) == (date(2026, 11, 2), last)
+    assert satellite_days("SNPP", date(2026, 11, 2), last) is None
+    assert satellite_days("NOAA21", first, date(2026, 11, 1)) is None
 
 
 def test_area_path_is_exact() -> None:
@@ -208,8 +241,9 @@ def test_non_utf8_bytes_raise() -> None:
 def test_availability_is_parsed() -> None:
     found = parse_availability((HANDMADE / "firms_data_availability_handmade.csv").read_bytes())
     assert found["VIIRS_NOAA20_SP"] == (date(2018, 1, 1), date(2026, 8, 31))
-    assert found["VIIRS_SNPP_NRT"] == (date(2012, 1, 19), date(2026, 11, 12))
-    assert len(found) == 4
+    assert found["VIIRS_SNPP_NRT"] == (date(2012, 1, 19), date(2026, 11, 1))
+    assert found["VIIRS_NOAA21_NRT"] == (date(2024, 1, 17), date(2026, 11, 12))
+    assert len(found) == 5
 
 
 @pytest.mark.parametrize(

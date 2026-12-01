@@ -11,6 +11,7 @@ from refinery_watch.flare.firms import (
     BACKFILL_RANGE_DAYS,
     BASE,
     LIVE_RANGE_DAYS,
+    LIVE_SATELLITES,
     SATELLITES,
     SOURCE_ID,
     Detection,
@@ -26,6 +27,7 @@ from refinery_watch.flare.firms import (
     query_boxes,
     redacted,
     safe_note,
+    satellite_days,
     source_name,
 )
 from refinery_watch.flare.footprints import Footprint, current_footprints
@@ -52,10 +54,12 @@ class FetchPlan:
 
 
 def live_plans(boxes: Sequence[QueryBox], today: date) -> list[FetchPlan]:
-    """NRT for both satellites, yesterday and today."""
+    """NRT from NOAA-20 and NOAA-21, yesterday and today."""
     start = today - timedelta(days=1)
     return [
-        FetchPlan(sat, "NRT", box, start, LIVE_RANGE_DAYS) for box in boxes for sat in SATELLITES
+        FetchPlan(sat, "NRT", box, start, LIVE_RANGE_DAYS)
+        for box in boxes
+        for sat in LIVE_SATELLITES
     ]
 
 
@@ -288,7 +292,8 @@ def backfill_plans(
     plans = [
         FetchPlan(satellite, product, box, start, days)
         for satellite in SATELLITES
-        for product, start, days in _chunks(satellite, availability, first, last)
+        if (span := satellite_days(satellite, first, last)) is not None
+        for product, start, days in _chunks(satellite, availability, *span)
         for box in boxes
     ]
     order = {sat: i for i, sat in enumerate(SATELLITES)}

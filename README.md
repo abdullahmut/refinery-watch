@@ -220,7 +220,8 @@ Flare, in `tests/db/test_flare_alert.py`:
   ([035](docs/decisions/035-hp-reading-is-not-ai-training.md)).
 - We acknowledge the use of data and imagery from NASA's Fire Information for Resource Management
   System (FIRMS), part of NASA's Earth Science Data and Information System (ESDIS). VIIRS 375 m active
-  fire products VNP14IMGT (S-NPP) and VJ114IMGT (NOAA-20).
+  fire products VNP14IMGT (S-NPP, to 1 Nov 2026), VJ114IMGT (NOAA-20) and VJ214IMGT (NOAA-21,
+  from 2 Nov 2026).
 - © OpenStreetMap contributors, https://www.openstreetmap.org/copyright. Data via the Overpass
   API.
 - GDELT Project, https://www.gdeltproject.org.

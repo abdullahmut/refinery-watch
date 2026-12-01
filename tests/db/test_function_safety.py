@@ -22,6 +22,7 @@ MIGRATIONS = (
     "r0008_note_price_tceq",
     "r0009_flare_signal",
     "r0010_tceq_price_stamp",
+    "r0012_flare_noaa21",
 )
 
 INSERT = (

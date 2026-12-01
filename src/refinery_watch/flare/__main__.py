@@ -1,4 +1,7 @@
-"""Flare signal commands: python -m refinery_watch.flare footprints|fetch|backfill|alert|..."""
+"""Flare signal commands: python -m refinery_watch.flare footprints|fetch|backfill|alert|...
+
+`study` runs the event study in flare.study. It needs no database.
+"""
 
 import argparse
 import logging
@@ -29,7 +32,16 @@ from refinery_watch.config import (
     resend_api_key,
 )
 from refinery_watch.db.connect import Conn, connect
-from refinery_watch.flare import alert, calibrate, fetch, firms, footprints, overpass, research
+from refinery_watch.flare import (
+    alert,
+    calibrate,
+    fetch,
+    firms,
+    footprints,
+    overpass,
+    research,
+    study,
+)
 from refinery_watch.flare.firms import redacted
 from refinery_watch.mail.resend import Mailer, ResendClient
 from refinery_watch.objects import ObjectStoreError, RawStore, S3RawStore
@@ -414,7 +426,10 @@ def main(
     """Runs one command. An unexpected error is logged with the FIRMS key redacted, never as a
     traceback, so the key cannot reach a log through one."""
     _setup_logging()
+    raw = list(sys.argv[1:] if argv is None else argv)
     try:
+        if raw[:1] == ["study"]:
+            return study.main(raw[1:], transport=transport, resolve=resolve, now=now)
         return _main(argv, Injected(transport, resolve, store, mailer, now))
     except Exception as exc:
         key = os.environ.get("FIRMS_MAP_KEY", "")

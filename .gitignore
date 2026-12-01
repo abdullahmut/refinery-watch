@@ -55,3 +55,6 @@ tests/fixtures/sources/eia/
 # A rendered note quotes live data and stays local.
 note.html
 note.txt
+
+# Event study results come from real FIRMS data and stay local.
+docs/research/flare-event-study-results.md

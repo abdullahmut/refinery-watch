@@ -192,10 +192,10 @@ def test_anything_but_this_repos_digest_ref_is_refused(box: Box, arg: str) -> No
     ("env", "message"),
     [
         ({"STUB_PULL_FAIL": "1"}, "pull failed"),
-        ({"STUB_REPO_DIGEST": REF_B}, "does not carry digest"),
+        ({"STUB_REPO_DIGEST": REF_A}, "does not carry digest"),
         ({"STUB_PLATFORM": "linux/arm64"}, "not linux/amd64"),
         ({"STUB_REVISION": ""}, "no org.opencontainers.image.revision label"),
-        ({"STUB_REVISION": COMMIT_B}, "Check out the release tag first"),
+        ({"STUB_REVISION": COMMIT_A}, "Check out the release tag first"),
         ({"STUB_RUN_FAIL": "1"}, "failed to start"),
         ({"TZ": "XST-4"}, "not UTC"),
     ],
@@ -204,7 +204,7 @@ def test_a_failed_check_leaves_the_current_ref_alone(
     box: Box, env: dict[str, str], message: str
 ) -> None:
     assert box.run(REF_A).returncode == 0
-    result = box.run(REF_B, STUB_HEAD=COMMIT_B, STUB_REVISION=COMMIT_B, **env)
+    result = box.run(REF_B, **{"STUB_HEAD": COMMIT_B, "STUB_REVISION": COMMIT_B, **env})
     assert result.returncode == 1
     assert message in result.stderr
     assert box.ref("image") == REF_A + "\n"

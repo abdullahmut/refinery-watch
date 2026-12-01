@@ -374,6 +374,7 @@ def test_an_unset_database_url_is_refused_by_name(
 
 
 def test_the_runner_holds_no_database_url() -> None:
+    # Deliberate guard: a default URL with a credential must not come back into the source.
     source = Path(golden_module.__file__).read_text(encoding="utf-8")
     assert "postgresql://" not in source
     assert not hasattr(golden_module, "DEFAULT_DATABASE_URL")

@@ -412,6 +412,11 @@ Add a lifecycle rule on `refinery-watch-backup` under Settings, Object lifecycle
 objects under `daily/` after 14 days. Delete objects under `monthly/` after 400 days, about 13
 months. This matches record 033.
 
+The backup token can delete what it wrote. Check whether R2 offers bucket locks or retention rules
+on your account. If it does, add one on `refinery-watch-backup` that keeps `daily/` for 14 days and
+`monthly/` for 400 days, the same as the lifecycle rules, so a break-in on the data Droplet cannot
+erase the backups. This is a step for the operator in the dashboard; nothing in the repo sets it.
+
 Set a 90-day TTL on all three. An expired backup token stops backups silently unless the backup
 heartbeat alerts, so rotate before expiry. Copy each access key ID and secret once, straight into
 `.env`. The secret is not shown again.
@@ -596,8 +601,8 @@ Run these in order, by hand.
 6. `python -m refinery_watch.flare alert` on app. This is a dry run. It prints the subject and body
    of each alert that would go out, and writes and sends nothing. Read the output.
 7. `flare fetch` is already in `infra/cron/ingest.cron`, every 3 hours at minute 40 under the
-   ingest job lock. Until step 2 clears the sources it exits 3, so leave `HC_URL_FLARE` empty until
-   then. `flare alert --send` is not in the crontab yet. Add it to `infra/cron/app.cron` by pull
+   ingest job lock. Until step 2 clears the sources it exits 1 and logs `robots status is not a
+   clear allow`, so leave `HC_URL_FLARE` empty until then. `flare alert --send` is not in the crontab yet. Add it to `infra/cron/app.cron` by pull
    request: every 30 minutes, with its own lock and a 128 MB limit.
 
 Exit codes: 0 ok, 1 failed, 2 setting or usage, 3 refused. Each job writes a `job_run` row.
@@ -635,29 +640,43 @@ Likely cause: first setup, a failing job, a box that is down, or a lock held by 
 Every job runs from host cron (record 030) at a fixed UTC time. Each Droplet has one file in
 `infra/cron/`, installed as `/etc/cron.d/refinery-watch`:
 
-| Job | Droplet | Schedule (UTC) | Lock | Ping key |
-| --- | --- | --- | --- | --- |
-| fetch hp_news | ingest | minute 5 of every hour except 01 | ingest | `HC_URL_FETCH` |
-| fetch hp_refining | ingest | minute 15, same hours | ingest | `HC_URL_FETCH` |
-| fetch gdelt_doc | ingest | minute 25, same hours | ingest | `HC_URL_FETCH` |
-| fetch eia_wpsr | ingest | minute 35, same hours | ingest | `HC_URL_FETCH` |
-| flare fetch and score | ingest | 00:40, then every 3 hours | ingest | `HC_URL_FLARE` |
-| extract | app | minute 45 of every hour except 01 | extract | `HC_URL_EXTRACT` |
-| note | app | 02:00, retries 02:20 and 03:00 | note | `HC_URL_NOTE` |
-| backup | data | 03:30 | backup | `HC_URL_BACKUP` |
+| Job | Droplet | Schedule (UTC) | Lock | Lock wait | Time limit | Ping key |
+| --- | --- | --- | --- | --- | --- | --- |
+| fetch hp_news | ingest | `5 0,2-23 * * *` | ingest | 54 min | 25 min | `HC_URL_FETCH` |
+| fetch hp_refining | ingest | `15 0,2-23 * * *` | ingest | 44 min | 25 min | `HC_URL_FETCH` |
+| fetch gdelt_doc | ingest | `25 0,2-23 * * *` | ingest | 34 min | 25 min | `HC_URL_FETCH` |
+| fetch eia_wpsr | ingest | `35 0,2-23 * * *` | ingest | 24 min | 25 min | `HC_URL_FETCH` |
+| flare fetch and score | ingest | `40 0,3,6,9,12,15,18,21 * * *` | ingest | 19 min | 25 min | `HC_URL_FLARE` |
+| extract | app | `45 0,2-23 * * *` | extract | 14 min | 40 min | `HC_URL_EXTRACT` |
+| note | app | `0 2 * * *`, retries `20 2 * * *` and `0 3 * * *` | note | 10 min | 15 min | `HC_URL_NOTE` |
+| backup | data | `30 3 * * *` | backup | 30 min | 30 min | `HC_URL_BACKUP` |
 
 02:00 UTC is 06:00 Asia/Dubai all year, since Dubai has no daylight saving. Times are UTC because
 the host clock is UTC: cloud-init sets `Etc/UTC`, and the install script refuses any other zone.
 No line uses `CRON_TZ`. A source that is run again inside its own fetch interval logs
-`status=skipped` and fetches nothing, so the hourly slots are safe.
+`status=skipped` and fetches nothing, so the hourly slots are safe. Each lock wait ends before
+minute 59 of the hour, so a 00:xx line never starts in hour 01, which is kept clear for the note.
+A run over its time limit gets TERM, then KILL 60 seconds later. The note's limit ends before its
+next retry.
 
-Each line calls `infra/ops/job.sh`. It waits up to 50 minutes for the job's `flock` lock, loads
-`/opt/refinery-watch/.env`, pings Healthchecks, runs the command and appends all output to
-`/var/log/refinery-watch/<job>.log`. logrotate keeps 14 days. Container jobs run through
-`infra/ops/in-image.sh`, which starts the image named in `/etc/refinery-watch/image` with a memory
-limit of 192 MB on ingest and 256 MB on app. That file holds one digest-pinned reference and is
-written by the deploy (record 034). Exit codes: the job's own, 2 for a missing env file, 75 when
-the lock stayed busy.
+Each line calls `/opt/refinery-watch/infra/ops/job.sh`. It waits for the job's `flock` lock, loads
+`/opt/refinery-watch/.env`, pings Healthchecks, runs the command under its time limit and appends
+all output to `/var/log/refinery-watch/<job>.log`. The logs are readable by `deploy` only, and
+logrotate keeps 14 days. Container jobs run through `infra/ops/in-image.sh`, which starts the image
+named in `/etc/refinery-watch/image` as `refinery-watch-<job>`, with a memory limit of 192 MB on
+ingest and 256 MB on app, and stops the container when the time limit is hit. The image file holds
+one digest-pinned reference and is written by the deploy (record 034).
+
+Exit codes: the job's own, 124 or 137 after the time limit, 2 for a missing env file, 75 when the
+lock stayed busy. The note also exits 75 when another note run is still in progress, and sends
+nothing.
+
+Rules for `.env` on the boxes, because the job wrapper reads it without running it as shell: one
+`KEY=value` per line, no spaces around `=`, and no `$` or `\` in a value. Quotes round a value are
+removed. A value holding `$` or `\` is kept as written and the log names the key. Keys that change
+how bash, curl, docker or the wrapper behave are dropped and named in the log: `PATH`, `TZ`,
+`TMPDIR`, `*_PROXY`, `CURL_*`, `SSL_CERT_*`, `DOCKER_*`, `BASH_*`, `RW_*`, `BACKUP_STAMP` and
+similar. A malformed line is reported by line number, never by its text.
 
 Install, as root on the Droplet, after `.env` and the image file are in place:
 
@@ -666,11 +685,21 @@ cd /opt/refinery-watch
 sudo infra/ops/install-cron.sh <ingest|app|data>
 ```
 
-Healthchecks (record 060): create one check per ping key in the table, on the box's schedule with
-a grace time of 30 minutes, and paste each ping URL into the `.env` of the box that runs the job.
-Write it in an editor, never on a command line. The URL holds the check's token. The wrapper never
-prints it and removes it from the environment before the job starts. An empty key means no ping
-and one `no ping` line in the job log.
+Healthchecks (record 060): create one check per ping key. Use the Cron schedule type, time zone
+UTC, and a grace time of 60 minutes, above the longest lock wait of 54 minutes. Paste each ping URL
+into the `.env` of the box that runs the job. Write it in an editor, never on a command line. The
+URL holds the check's token. The wrapper never prints it and removes it from the environment before
+the job starts. An empty key means no ping and one `no ping` line in the job log.
+
+| Check | Box | Cron expression |
+| --- | --- | --- |
+| `HC_URL_FETCH` | ingest | `5,15,25,35 0,2-23 * * *` |
+| `HC_URL_FLARE` | ingest | `40 */3 * * *` |
+| `HC_URL_EXTRACT` | app | `45 0,2-23 * * *` |
+| `HC_URL_NOTE` | app | `0 2 * * *` |
+| `HC_URL_BACKUP` | data | `30 3 * * *` |
+
+The note's retries at 02:20 and 03:00 also ping. That is fine: a retry after a sent note exits 0.
 
 Verify on each box:
 
@@ -682,18 +711,25 @@ tail -n 20 /var/log/refinery-watch/<job>.log
 ```
 
 `date` prints `UTC`. After the first scheduled run, each log has a `start:` and an `end: exit=0`
-line, and the check in Healthchecks shows a ping. To run one job now, copy its line from the cron
-file and run the command part as `deploy`.
+line, and the check in Healthchecks shows a ping.
+
+To run one job now, log in as `deploy` and run the command part of its cron line with `$OPS`
+written out. For example, the note on app:
+
+```
+/opt/refinery-watch/infra/ops/job.sh --lock note --hc NOTE --wait 600 --timeout 900 note -- /opt/refinery-watch/infra/ops/in-image.sh 256m python -m refinery_watch.note send
+```
 
 When an alert comes:
 
 - **Failed.** Read the job's log. The `/fail` ping body says the exit code. Exit 2 is a setting:
-  the log names the missing key. Exit 3 is a refusal, such as a source whose robots status is not
-  cleared.
+  the log names the missing key. Exit 1 is a failed run; for a source whose robots status is not
+  cleared the log line says `robots status is not a clear allow`.
+- **Exit 124 or 137.** The run hit its time limit. Read the log for the step it was on.
+- **Exit 75.** The lock stayed busy for the whole wait, or for the note, another note run was still
+  in progress. Find a stuck run with `docker ps` and read its log before stopping it.
 - **Late, with no ping at all.** The box is down, cron is not running, or the crontab is missing.
   Check `systemctl is-active cron` and the file above.
-- **Exit 75.** The previous run of a job on the same lock is stuck. Find it with `docker ps` and
-  read its log before stopping it.
 
 ## Backups and restores
 
@@ -723,11 +759,10 @@ age-keygen -o refinery-watch-backup.key
 It prints the public key, `age1...`. Put that in the data `.env` as `BACKUP_AGE_RECIPIENT`. Keep the
 private key file in two offline places. Losing it loses every backup.
 
-Run a backup now, on the data box, through the same wrapper as cron:
+Run a backup now: log in to the data box as `deploy` and run, without sudo:
 
 ```
-cd /opt/refinery-watch
-infra/ops/job.sh --lock backup --hc BACKUP backup -- infra/ops/backup.sh
+/opt/refinery-watch/infra/ops/job.sh --lock backup --hc BACKUP --wait 1800 --timeout 1800 backup -- /opt/refinery-watch/infra/ops/backup.sh
 tail -n 20 /var/log/refinery-watch/backup.log
 ```
 
@@ -742,17 +777,23 @@ The log ends with `backup: done, <n> tables` and `end: exit=0`.
   given. Even then the database must exist and hold no tables, as it does on a rebuilt data box
   right after the init script. A database with tables is never written to.
 
+It only restores from a local file, `--file <path>.dump.age`, with the `.manifest.tsv` of the same
+name beside it. It never downloads: the backup token is only on the data box and the age private
+key is never on a VM, so no one place holds both. Download the two files from the R2 dashboard. The
+script reads no `.env`. It takes `PG_CONTAINER`, the Postgres container name, and `PG_DATABASE`
+from the shell.
+
 After `pg_restore` the script counts the rows of every table and compares them with the manifest.
 Any difference exits 1 and lists the tables. Exit 3 means the safety rule refused.
 
 ### Monthly restore test
 
 On the laptop, with the local stack up (`make up`). Download the latest `daily/` dump and its
-manifest from the R2 dashboard into one folder outside the repo. The laptop holds no backup key,
-so do not add one. Then:
+manifest from the R2 dashboard into one folder outside the repo. Then, from the repo root:
 
 ```
-PG_CONTAINER=refinery-watch-local-postgres-1 bash infra/ops/restore.sh --target restore_<yyyymmdd> --identity <path to refinery-watch-backup.key> --file <folder>/refinery_watch-<stamp>.dump.age
+export PG_CONTAINER=refinery-watch-local-postgres-1
+make restore ARGS="--target restore_<yyyymmdd> --identity <path to refinery-watch-backup.key> --file <folder>/refinery_watch-<stamp>.dump.age"
 ```
 
 Verify: the output says `restore: restore_<yyyymmdd> matches the manifest`. Then drop the test
@@ -784,7 +825,7 @@ rm backup.dump.age
 ```
 
 Copy `transfer/` and `transfer.key` to `/opt/refinery-watch/` on the box with `scp`. Then on the
-box:
+box, as `deploy`:
 
 ```
 cd /opt/refinery-watch

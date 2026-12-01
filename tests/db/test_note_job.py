@@ -359,10 +359,20 @@ def test_an_outage_not_yet_started_is_not_listed_as_restarting(owner: Conn, app:
     assert future not in {r["chain_id"] for r in figures.restarting}
 
 
+def last_complete_day(conn: Conn) -> date:
+    """The last UTC day that has ended and is past 3 hours of NRT latency."""
+    row = conn.execute(
+        "SELECT ((now() - interval '3 hours') AT TIME ZONE 'UTC')::date - 1 AS day"
+    ).fetchone()
+    assert row is not None
+    value: date = row["day"]
+    return value
+
+
 def seed_flare(conn: Conn, flagged: bool = True) -> date:
-    """Scored flare days: on the latest day R9002 (a circle) is above normal when `flagged`,
-    R9001 (an outline) is not. R9003 was above normal the day before only."""
-    latest = database_now(conn).date() - timedelta(days=1)
+    """Scored flare days. On the latest complete day R9002 (a circle) and R9001 (an outline) are
+    above normal when `flagged`. R9003 was above normal the day before only."""
+    latest = last_complete_day(conn)
     circle = add_footprint(conn, "R9002", center_lat=51.9, center_lon=4.3)
     outline = add_footprint(
         conn,
@@ -432,6 +442,37 @@ def test_a_scored_day_with_no_plant_above_normal_says_so(owner: Conn, app: Conn)
         " no plants above their own normal."
     ) in body
     assert "Samplebay Refinery (approximate" not in body
+
+
+def test_a_partial_current_day_does_not_hide_yesterdays_flags(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    latest = seed_flare(owner)
+    footprint = owner.execute(
+        "SELECT id FROM plant_footprint WHERE refinery_id = 'R9002'"
+    ).fetchone()
+    assert footprint is not None
+    for offset in (1, 2):
+        add_day(owner, int(footprint["id"]), latest + timedelta(days=offset), "R9002", z=-0.5)
+    owner.commit()
+    figures = load_figures(app, window(app, as_of_now(app)))
+    assert {r["flare_day"] for r in figures.flare} == {latest}
+    body = render.text(render.build(figures, None))
+    assert (
+        f"UTC day {render.day(latest)}: 2 plants above their own normal:"
+        " Old Harbour Refinery (approximate footprint), Testville Refinery."
+    ) in body
+
+
+def test_no_signal_threshold_means_no_flare_line(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    seed_flare(owner, flagged=False)
+    owner.execute("ALTER TABLE flare_threshold DISABLE TRIGGER USER")
+    owner.execute("DELETE FROM flare_threshold WHERE kind = 'signal'")
+    owner.execute("ALTER TABLE flare_threshold ENABLE TRIGGER USER")
+    owner.commit()
+    figures = load_figures(app, window(app, as_of_now(app)))
+    assert figures.flare == []
+    assert "FLARE SIGNAL" not in render.text(render.build(figures, None))
 
 
 def test_no_scored_flare_day_means_no_flare_line(owner: Conn, app: Conn) -> None:

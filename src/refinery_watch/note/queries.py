@@ -195,19 +195,25 @@ WHERE c.rn = 1
 ORDER BY c.series
 """
 
-# Flare signal on the latest scored UTC day: plants whose z clears the signal threshold. A signal,
-# not an outage. It feeds no total and no summary fact. No row when no day has a score; one row
-# with a NULL refinery when the day has no plant above its normal.
+# Flare signal on the latest complete scored UTC day: plants whose z clears the signal threshold.
+# A signal, not an outage. It feeds no total and no summary fact. A day counts only once it has
+# ended and 3 hours of NRT latency have passed, so a partial current day is never "latest". No
+# row when no such day has a score or no signal threshold exists; one row with a NULL refinery
+# when the day has no plant above its normal.
 FLARE_SQL: Final = """
-WITH scored AS (
-  SELECT d.* FROM flare_day_current_as_of(%(as_of)s) d WHERE d.z IS NOT NULL
+WITH t AS (
+  SELECT * FROM flare_threshold_as_of('signal', %(as_of)s) WHERE id IS NOT NULL
+), scored AS (
+  SELECT d.* FROM flare_day_current_as_of(%(as_of)s) d
+  WHERE d.z IS NOT NULL
+    AND d.day <= ((%(as_of)s - interval '3 hours') AT TIME ZONE 'UTC')::date - 1
 ), latest AS (
-  SELECT max(day) AS day FROM scored
+  SELECT max(day) AS day FROM scored WHERE EXISTS (SELECT 1 FROM t)
 ), flagged AS (
   SELECT s.refinery_id, s.footprint_id, s.z
   FROM scored s
   JOIN latest l ON l.day = s.day
-  JOIN flare_threshold_as_of('signal', %(as_of)s) t ON t.id IS NOT NULL
+  JOIN t ON true
   WHERE s.z >= t.z_min AND s.n_detections >= t.min_detections
 )
 SELECT l.day AS flare_day, r.name AS refinery, f.approximate,

@@ -74,10 +74,10 @@ runs `python -m refinery_watch.flare footprints --circles`, then `python -m refi
 fetch`. A failure in either prints `WARN` and the run goes on to the note. See
 [Flare signal](#flare-signal) for the locations file.
 
-Verify: the last line is `live-run: done.`, and the note step says `sent`, `already_sent` or
-`already_running`. Exit 75 from the note means another note run held the lock; this run sent
-nothing, and the script does not count it as a failure. Run again the same day and each fetch
-inside its interval logs `status=skipped`, and the note says `already_sent`.
+Verify: the run ends with `live-run: done.` and one more line, and the note step says `sent`,
+`already_sent` or `already_running`. Exit 75 from the note means another note run held the lock;
+this run sent nothing, and the script does not count it as a failure. Run again the same day and
+each fetch inside its interval logs `status=skipped`, and the note says `already_sent`.
 
 ## Reset the laptop database
 
@@ -191,7 +191,7 @@ Verify:
 - `fail2ban-client status sshd` lists the jail.
 - Both units print `active`.
 - The checkout is at `repo_ref`.
-- On ingest, `free -m` shows at least 250 MB available. Recorded value: none yet.
+- On ingest, a 1 GB box, `free -m` shows at least 500 MB available. Recorded value: none yet.
 - `ssh -p <ssh_port> root@<public ip>` is refused.
 - `ssh -o PubkeyAuthentication=no -p <ssh_port> deploy@<public ip>` is refused.
 - `nc -vz -w 5 <data public ip> 5432` times out.
@@ -204,7 +204,7 @@ Unattended upgrades install kernel fixes but never reboot. Once a week, on each 
 ls /var/run/reboot-required
 ```
 
-If the file exists, reboot outside 01:00 to 04:00 UTC, which holds the note and the backup. Do
+If the file exists, reboot outside 01:00 to 04:30 UTC, which holds the note and the backup. Do
 ingest and app first and data last, and wait for each to answer on SSH before the next:
 
 ```
@@ -367,7 +367,8 @@ unset PG_OWNER_PASSWORD
 
 On the Droplets, the owner password is stored only in the data Droplet's `.env`. Compose passes it
 to the postgres container, which keeps it in its environment, and the init script uses it once to
-create the role. It is never in the ingest or app `.env`, and no job reads it from a file. The same both-set rule applies.
+create the role. It is never in the ingest or app `.env`, and no job reads it from a file. The same
+both-set rule applies.
 
 Each role reads only its own override. Plain `DATABASE_URL` is not read by anything. Errors name
 the missing variable and never print a password or a connection string.
@@ -465,11 +466,11 @@ OBJECT_STORE_BACKUP_ACCESS_KEY=<backup token access key id>
 OBJECT_STORE_BACKUP_SECRET_KEY=<backup token secret>
 ```
 
-Verify on each Droplet with the token it holds. Ingest runs a put and a get with the raw
-read-write token. App runs the get only with its read-only token, after the ingest put, and does not
-delete the object. The data Droplet runs a put and a get with the backup token. The shell expands the
-keys into a here-document that curl reads from stdin, so neither key appears in a command line or in
-the process list. Run it in a subshell so the values are gone afterwards.
+Verify on each Droplet with the token it holds. Ingest runs a put and a get with the raw read-write
+token. App runs the get only with its read-only token, after the ingest put, and does not delete the
+object. The data Droplet runs a put and a get with the backup token. The shell expands the keys into
+a here-document that curl reads from stdin, so neither key appears in a command line or in the
+process list. Run it in a subshell so the values are gone afterwards.
 
 Ingest:
 
@@ -551,7 +552,10 @@ is used only for days before that, in the backfill. Footprints are circles round
 point in the locations file, written by `footprints --circles`, because the Overpass source is
 not cleared. The note shows one flare line, for the latest complete UTC day only: a day that has
 ended, whose 3 hours of FIRMS latency have passed, and whose every plant row was scored after
-that.
+that. It names plants whose z score is at or above the signal threshold with enough detections:
+z 3.5 and 1 detection as seeded, until `flare calibrate --kind signal --write` records a new one,
+which needs about 1,000 quiet scored plant-days. A plant-day has a z score only after 60 scored
+days before it, so on a fresh database the note has no flare line until the backfill has run.
 
 ### Settings
 
@@ -679,7 +683,7 @@ how it resumes and where the results go are under "Running the study" in
 
 The fetch holds one FIRMS reply at a time, 5 MB at most, inside the 192 MB container limit that
 `infra/ops/in-image.sh` sets for each ingest job. Nothing else runs at the same time. The
-alert job runs on app with a 128 MB limit. No statistics run in Python.
+alert job runs on app with a 128 MB limit. No statistics run in Python on the Droplets.
 
 ## Scheduled jobs and pings
 
@@ -908,9 +912,11 @@ The image has no entry point. A job passes its whole command:
 `docker run IMAGE python -m refinery_watch.<module> [args]`.
 A deploy restarts nothing, because every job today is a short-lived container started by cron.
 The next job run uses the new image. Once the record 056 poll service runs from the image under
-Compose, `deploy.sh` must also recreate that service.
+Compose, `deploy.sh` must also recreate that service. Record 056 is a local draft, not yet in the
+repo.
 
-Do not deploy from 01:00 to 03:00 UTC, when the note runs.
+Do not deploy from 01:00 to 03:00 UTC, when the note runs. Its last retry starts at 03:00, so wait
+until 03:20 UTC.
 
 1. Tag a commit that is on main, from the laptop, and push the tag:
 
@@ -1022,10 +1028,10 @@ terraform import digitalocean_ssh_key.operator <numeric key id>
 
 ### Move ingest to 1 GB
 
-Record 056 moves ingest from `s-1vcpu-512mb-10gb` to `s-1vcpu-1gb`. Do it outside 01:00 to 03:00
-UTC. The resize powers the box off, and its disk grows from 10 GB to 25 GB. A grown disk cannot
-shrink, so ingest can never go back to the 512 MB size. A fresh stack needs none of this: its
-first apply creates ingest at 1 GB. From the repo root:
+Record 056 (local draft) moves ingest from `s-1vcpu-512mb-10gb` to `s-1vcpu-1gb`. Do it outside
+01:00 to 03:00 UTC. The resize powers the box off, and its disk grows from 10 GB to 25 GB. A grown
+disk cannot shrink, so ingest can never go back to the 512 MB size. A fresh stack needs none of
+this: its first apply creates ingest at 1 GB. From the repo root:
 
 ```
 read -rs DIGITALOCEAN_TOKEN && export DIGITALOCEAN_TOKEN

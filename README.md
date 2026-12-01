@@ -35,11 +35,14 @@ It does not replace a commercial outage service. Its limits:
 - The morning note, lean version (record 058): new, ongoing and restarting outages with source
   links, the EIA utilisation line, and a two-sentence Claude Sonnet summary that may only use
   numbers from SQL. Sent once per Dubai date through Resend.
-- A flare line in the note. It names the plants whose flare score is above their own normal on
-  the latest complete UTC day, and says it is a signal, not an outage. It adds to no total and
-  gives the summary no fact. A day counts as complete once it has ended, 3 hours of FIRMS latency
-  have passed, and every plant row for it was scored after that. When the line shows, the footer
-  credits NASA FIRMS.
+- A flare line in the note. It names the plants above their own normal on the latest complete
+  UTC day, and says it is a signal, not an outage. It adds to no total and gives the summary no
+  fact. "Above normal" means a z score at or above the signal threshold with enough detections:
+  z 3.5 and 1 detection as seeded, until `flare calibrate --kind signal --write` records a new
+  one (it needs about 1,000 quiet scored plant-days). A plant-day has a z score only after 60
+  scored days before it, so a fresh database shows no flare line until history is loaded. A day
+  counts as complete once it has ended, 3 hours of FIRMS latency have passed, and every plant row
+  for it was scored after that. When the line shows, the footer credits NASA FIRMS.
 - The live FIRMS fetch: VIIRS near-real-time (NRT) detections from NOAA-20 and NOAA-21, for the
   last three UTC days, scored in SQL against each plant's own 90-day normal. S-NPP NRT ended on
   2 Nov 2026, so S-NPP is used only for days before that. Footprints are circles round each
@@ -169,11 +172,12 @@ bash scripts/live-run.sh --check        # checks .env only
 failing step and names it. The keys it needs, the optional flare step and how it reads `.env` are
 in "Run it locally" in [docs/runbook.md](docs/runbook.md).
 
-Copy `.env.example` to `.env` before `make up`. It lists every key the code reads. Secrets are
-empty and defaults are filled in. The local stack needs `POSTGRES_PASSWORD`, `PG_OWNER_PASSWORD`
-and `PG_APP_PASSWORD`. `OBJECT_STORE_BUCKET_BACKUP`, the `OBJECT_STORE_BACKUP_*` keys and
-`BACKUP_AGE_RECIPIENT` are for the nightly backup and go only on the data Droplet. `HC_URL_*` are the Healthchecks ping URLs, one per job. `SENTRY_DSN` and
-`ALERT_EMAIL_TO` are for error capture, not built. Never commit `.env`.
+Copy `.env.example` to `.env` before `make up`. It lists every key the code reads. Secrets are empty
+and defaults are filled in. The local stack needs `POSTGRES_PASSWORD`, `PG_OWNER_PASSWORD` and
+`PG_APP_PASSWORD`. `OBJECT_STORE_BUCKET_BACKUP`, the `OBJECT_STORE_BACKUP_*` keys and
+`BACKUP_AGE_RECIPIENT` are for the nightly backup and go only on the data Droplet. `HC_URL_*` are
+the Healthchecks ping URLs, one per job. `SENTRY_DSN` and `ALERT_EMAIL_TO` are for error capture,
+not built. Never commit `.env`.
 
 Every key `config.py` reads:
 

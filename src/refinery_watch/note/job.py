@@ -60,6 +60,7 @@ def figures_json(figures: Figures) -> str:
         "restarted": figures.restarted,
         "restarting": figures.restarting,
         "eia": figures.eia,
+        "flare_signal": figures.flare,
     }
     return json.dumps(data, default=_jsonable, sort_keys=True)
 

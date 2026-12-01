@@ -1,11 +1,13 @@
 import json
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
+from psycopg.types.json import Jsonb
+from tests.db.flare_helpers import add_day, add_footprint
 from tests.db.helpers import add_document, insert_raw_outage, open_in_schema, unit_id
 from tests.llm.fake_api import FakeMessagesAPI, response
 from tests.mail.fake_resend import FakeMailer
@@ -17,6 +19,7 @@ from refinery_watch.llm.pricing import SUMMARY_MODEL
 from refinery_watch.mail.resend import SendResult
 from refinery_watch.note import job, render
 from refinery_watch.note.queries import load_figures, window
+from refinery_watch.note.summary import facts
 
 pytestmark = pytest.mark.integration
 
@@ -354,3 +357,85 @@ def test_an_outage_not_yet_started_is_not_listed_as_restarting(owner: Conn, app:
     figures = load_figures(app, window(app, as_of_now(app)))
     assert future in {r["chain_id"] for r in figures.new}
     assert future not in {r["chain_id"] for r in figures.restarting}
+
+
+def seed_flare(conn: Conn, flagged: bool = True) -> date:
+    """Scored flare days: on the latest day R9002 (a circle) is above normal when `flagged`,
+    R9001 (an outline) is not. R9003 was above normal the day before only."""
+    latest = database_now(conn).date() - timedelta(days=1)
+    circle = add_footprint(conn, "R9002", center_lat=51.9, center_lon=4.3)
+    outline = add_footprint(
+        conn,
+        "R9001",
+        kind="osm_polygon",
+        radius_m=None,
+        rings=Jsonb([[[29.7, -95.05], [29.78, -95.05], [29.78, -94.97]]]),
+        vertex_count=3,
+    )
+    older = add_footprint(conn, "R9003", center_lat=1.27, center_lon=103.7)
+    add_day(conn, circle, latest, "R9002", n_detections=4, z=7.2 if flagged else 1.0)
+    add_day(conn, outline, latest, "R9001", n_detections=2, z=4.0 if flagged else 0.5)
+    add_day(conn, outline, latest - timedelta(days=1), "R9001", n_detections=2, z=0.2)
+    add_day(conn, older, latest - timedelta(days=1), "R9003", n_detections=5, z=9.0)
+    conn.commit()
+    return latest
+
+
+def test_the_flare_line_names_plants_above_normal_and_touches_no_outage_figure(
+    owner: Conn, app: Conn
+) -> None:
+    seed(owner)
+    latest = seed_flare(owner)
+    figures = load_figures(app, window(app, as_of_now(app)))
+    assert [(r["refinery"], r["approximate"], r["flagged_count"]) for r in figures.flare] == [
+        ("Old Harbour Refinery", True, 2),
+        ("Testville Refinery", False, 2),
+    ]
+    assert figures.totals["offline_kbd"] == Decimal("255.5")
+    assert figures.totals["open_count"] == 2
+    note = render.build(figures, None)
+    body = render.text(note)
+    assert (
+        f"Flare signal (not an outage), UTC day {render.day(latest)}: 2 plants above their own"
+        " normal: Old Harbour Refinery (approximate footprint), Testville Refinery."
+    ) in body
+    assert "Samplebay Refinery (approximate" not in body
+    outage_text = " ".join(line.text for s in note.sections[:3] for line in s.lines)
+    assert "Old Harbour" not in outage_text
+    assert "255.5 kb/d across 2 outages" in body
+    assert "Old Harbour" not in str(facts(figures))
+
+
+def test_the_summary_model_never_sees_the_flare_signal(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    seed_flare(owner)
+    client, api = client_for(
+        summary_answer(
+            "Refineries have 255.5 kb/d offline across 2 outages.",
+            "The largest new outage is Samplebay Refinery HCU at 55.5 kb/d.",
+        )
+    )
+    mailer = FakeMailer()
+    assert job.run(app, client, mailer, SENDER, TO) == "sent"
+    user = api.calls[0]["messages"][0]["content"]
+    assert "Old Harbour" not in user
+    assert "flare" not in user.lower()
+    assert "Old Harbour Refinery (approximate footprint)" in mailer.sent[0][0].text
+
+
+def test_a_scored_day_with_no_plant_above_normal_says_so(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    latest = seed_flare(owner, flagged=False)
+    body = render.text(render.build(load_figures(app, window(app, as_of_now(app))), None))
+    assert (
+        f"Flare signal (not an outage), UTC day {render.day(latest)}:"
+        " no plants above their own normal."
+    ) in body
+    assert "Samplebay Refinery (approximate" not in body
+
+
+def test_no_scored_flare_day_means_no_flare_line(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    figures = load_figures(app, window(app, as_of_now(app)))
+    assert figures.flare == []
+    assert "FLARE SIGNAL" not in render.text(render.build(figures, None))

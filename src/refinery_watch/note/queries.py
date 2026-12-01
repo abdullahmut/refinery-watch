@@ -1,6 +1,6 @@
 """The note's SQL. Every number the note shows is a column one of these queries returns."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Final
 
@@ -195,6 +195,31 @@ WHERE c.rn = 1
 ORDER BY c.series
 """
 
+# Flare signal on the latest scored UTC day: plants whose z clears the signal threshold. A signal,
+# not an outage. It feeds no total and no summary fact. No row when no day has a score; one row
+# with a NULL refinery when the day has no plant above its normal.
+FLARE_SQL: Final = """
+WITH scored AS (
+  SELECT d.* FROM flare_day_current_as_of(%(as_of)s) d WHERE d.z IS NOT NULL
+), latest AS (
+  SELECT max(day) AS day FROM scored
+), flagged AS (
+  SELECT s.refinery_id, s.footprint_id, s.z
+  FROM scored s
+  JOIN latest l ON l.day = s.day
+  JOIN flare_threshold_as_of('signal', %(as_of)s) t ON t.id IS NOT NULL
+  WHERE s.z >= t.z_min AND s.n_detections >= t.min_detections
+)
+SELECT l.day AS flare_day, r.name AS refinery, f.approximate,
+       count(g.refinery_id) OVER () AS flagged_count
+FROM latest l
+LEFT JOIN flagged g ON true
+LEFT JOIN refinery r ON r.id = g.refinery_id
+LEFT JOIN plant_footprint f ON f.id = g.footprint_id
+WHERE l.day IS NOT NULL
+ORDER BY g.z DESC NULLS LAST, r.name
+"""
+
 SENT_TODAY_SQL: Final = "SELECT id FROM note WHERE note_date = %(note_date)s AND status = 'sent'"
 
 
@@ -230,6 +255,7 @@ class Figures:
     eia: list[dict[str, Any]]
     sources: dict[int, list[Source]]
     source_totals: dict[int, int]
+    flare: list[dict[str, Any]] = field(default_factory=list)
 
 
 def cutoff(conn: Conn) -> datetime:
@@ -275,6 +301,7 @@ def load_figures(conn: Conn, win: Window) -> Figures:
     restarted = _rows(conn, RESTARTED_SQL, params)
     restarting = _rows(conn, RESTARTING_SQL, params)
     eia = _rows(conn, EIA_SQL, {**params, "series": list(EIA_SERIES)})
+    flare = _rows(conn, FLARE_SQL, params)
     chain_ids = sorted(
         {int(r["chain_id"]) for group in (new, ongoing, restarted, restarting) for r in group}
     )
@@ -297,4 +324,5 @@ def load_figures(conn: Conn, win: Window) -> Figures:
         eia=eia,
         sources=sources,
         source_totals=source_totals,
+        flare=flare,
     )

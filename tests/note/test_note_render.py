@@ -224,3 +224,59 @@ def test_a_restarting_line_shows_event_type_and_start() -> None:
     unknown = outage(start_unknown=True, expected_restart_date=date(2026, 12, 3))
     body = render.text(render.build(figures(new=[], restarting=[unknown]), None))
     assert "Since 29 Nov (start date not reported). Expected back by 3 Dec." in body
+
+
+def flare_row(refinery: str | None, approximate: bool | None, count: int) -> dict[str, Any]:
+    return {
+        "flare_day": date(2026, 11, 29),
+        "refinery": refinery,
+        "approximate": approximate,
+        "flagged_count": count,
+    }
+
+
+FLARED = [
+    flare_row("Old Harbour Refinery", True, 2),
+    flare_row("Testville Refinery", False, 2),
+]
+
+
+def test_flagged_plants_get_one_signal_line_after_the_outage_lists() -> None:
+    note = render.build(figures(flare=FLARED), None)
+    body = render.text(note)
+    assert (
+        "Flare signal (not an outage), UTC day 29 Nov: 2 plants above their own normal:"
+        " Old Harbour Refinery (approximate footprint), Testville Refinery."
+    ) in body
+    titles = [s.title for s in note.sections]
+    assert titles[-1] == "FLARE SIGNAL"
+    outage_lines = [line.text for s in note.sections[:-1] for line in s.lines]
+    assert not any("Old Harbour" in text for text in outage_lines)
+    assert "Old Harbour Refinery (approximate footprint)" in render.html_body(note)
+
+
+def test_one_flagged_plant_reads_singular() -> None:
+    body = render.text(
+        render.build(figures(flare=[flare_row("Old Harbour Refinery", True, 1)]), None)
+    )
+    assert "1 plant above their own normal: Old Harbour Refinery (approximate footprint)." in body
+
+
+def test_a_scored_day_with_no_flag_says_so() -> None:
+    body = render.text(render.build(figures(flare=[flare_row(None, None, 0)]), None))
+    assert "Flare signal (not an outage), UTC day 29 Nov: no plants above their own normal." in body
+
+
+def test_no_scored_day_means_no_flare_section() -> None:
+    note = render.build(figures(), None)
+    assert "FLARE SIGNAL" not in [s.title for s in note.sections]
+    assert "Flare" not in render.text(note)
+
+
+def test_the_flare_signal_changes_no_total_and_no_summary_fact() -> None:
+    plain = render.build(figures(), None)
+    flared = render.build(figures(flare=FLARED), None)
+    assert flared.header == plain.header
+    assert flared.subject == plain.subject
+    assert facts(figures(flare=FLARED)) == facts(figures())
+    assert "Old Harbour" not in str(facts(figures(flare=FLARED)))

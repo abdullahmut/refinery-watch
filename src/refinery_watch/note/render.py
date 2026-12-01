@@ -165,6 +165,19 @@ def _eia_line(row: dict[str, Any]) -> Line:
     return Line(text, ((0, Source(EIA_LINK, "EIA weekly")),))
 
 
+def flare_line(rows: list[dict[str, Any]]) -> Line | None:
+    """The flare signal line, or None when no day has a score. Never an outage line."""
+    if not rows:
+        return None
+    head = f"Flare signal (not an outage), UTC day {day(rows[0]['flare_day'])}:"
+    if rows[0]["refinery"] is None:
+        return Line(f"{head} no plants above their own normal.")
+    count = rows[0]["flagged_count"]
+    names = [r["refinery"] + (" (approximate footprint)" if r["approximate"] else "") for r in rows]
+    noun = "plant" if count == 1 else "plants"
+    return Line(f"{head} {number(count)} {noun} above their own normal: {', '.join(names)}.")
+
+
 def _lines(rows: list[Line]) -> tuple[Line, ...]:
     return tuple(rows) if rows else (Line(NONE_LINE),)
 
@@ -194,6 +207,9 @@ def build(figures: Figures, summary: str | None) -> Note:
     ]
     if figures.eia:
         sections.append(Section("EIA WEEKLY", tuple(_eia_line(r) for r in figures.eia)))
+    flare = flare_line(figures.flare)
+    if flare is not None:
+        sections.append(Section("FLARE SIGNAL", (flare,)))
     footer = list(FOOTER)
     if summary is not None:
         footer.append(MODEL_LINE)

@@ -27,6 +27,10 @@ FLOCK_FREE: Final = "#!/usr/bin/env bash\nexit 0\n"
 FLOCK_BUSY: Final = "#!/usr/bin/env bash\nexit 1\n"
 DOCKER_STUB: Final = """#!/usr/bin/env bash
 printf 'docker %s\\n' "$*" >> "$STUB_DIR/calls.log"
+if [ "$1" = inspect ]; then
+  [ -n "${STUB_DOCKER_STATE:-}" ] || exit 1
+  echo "$STUB_DOCKER_STATE"
+fi
 if [ "$1" = run ] && [ -n "${STUB_DOCKER_SLEEP:-}" ]; then
   trap 'exit 143' TERM
   sleep "$STUB_DOCKER_SLEEP" &
@@ -124,6 +128,8 @@ def test_failure_pings_fail_with_the_exit_code(tmp_path: Path) -> None:
     sent = pings(tmp_path)
     assert [s.split("?")[0] for s in sent] == [HC_URL + "/start", HC_URL + "/fail"]
     assert "--data-raw job=demo exit=7" in read(tmp_path / "calls.log")
+    for call in read(tmp_path / "calls.log").splitlines():
+        assert call.startswith("curl -q ")
     assert "end: exit=7" in read(tmp_path / "log" / "demo.log")
     assert HC_URL not in everything(tmp_path, result)
 
@@ -233,8 +239,11 @@ def test_a_second_run_waits_on_the_real_lock(tmp_path: Path) -> None:
     assert third.returncode == 0
 
 
-def run_in_image(tmp_path: Path, image: str, *args: str) -> subprocess.CompletedProcess[str]:
+def run_in_image(
+    tmp_path: Path, image: str, *args: str, state: str = ""
+) -> subprocess.CompletedProcess[str]:
     env = setup(tmp_path)
+    env["STUB_DOCKER_STATE"] = state
     image_file = tmp_path / "image"
     image_file.write_text(image + "\n", encoding="utf-8")
     env["RW_IMAGE_FILE"] = image_file.as_posix()
@@ -259,7 +268,7 @@ def test_in_image_passes_keys_by_name_with_a_memory_limit(tmp_path: Path) -> Non
     assert result.returncode == 0, result.stderr
     calls = read(tmp_path / "calls.log").splitlines()
     assert calls == [
-        "docker rm -f refinery-watch-demo",
+        "docker inspect -f {{.State.Running}} refinery-watch-demo",
         "docker run --rm --name refinery-watch-demo --memory 192m --memory-swap 192m"
         " --security-opt no-new-privileges:true -e EIA_API_KEY -e NOTE_FROM "
         f"{DIGEST} python -m refinery_watch.note send",
@@ -322,6 +331,9 @@ DROPPED: Final = {
     "TMPDIR": "/srv/elsewhere",
     "SSL_CERT_FILE": "/srv/ca.pem",
     "RW_LOCK_DIR": "/nowhere",
+    "XDG_CONFIG_HOME": "/srv/config",
+    "OPENSSL_CONF": "/srv/openssl.cnf",
+    "SSLKEYLOGFILE": "/srv/keys.log",
 }
 
 
@@ -352,3 +364,22 @@ def test_malformed_lines_are_given_by_number_without_the_value(tmp_path: Path) -
     assert "env: DOLLAR in" in log
     assert "holds $ or \\" in log
     assert SECRET not in log
+
+
+def test_in_image_refuses_while_the_container_is_still_running(tmp_path: Path) -> None:
+    result = run_in_image(tmp_path, DIGEST, "192m", "python", state="true")
+    assert result.returncode == 75
+    assert "container refinery-watch-demo is still running" in result.stderr
+    calls = read(tmp_path / "calls.log").splitlines()
+    assert calls == ["docker inspect -f {{.State.Running}} refinery-watch-demo"]
+
+
+def test_in_image_removes_an_exited_container_first(tmp_path: Path) -> None:
+    result = run_in_image(tmp_path, DIGEST, "192m", "python", state="false")
+    assert result.returncode == 0, result.stderr
+    calls = read(tmp_path / "calls.log").splitlines()
+    assert calls[:2] == [
+        "docker inspect -f {{.State.Running}} refinery-watch-demo",
+        "docker rm refinery-watch-demo",
+    ]
+    assert calls[2].startswith("docker run --rm --name refinery-watch-demo ")

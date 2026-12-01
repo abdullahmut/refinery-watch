@@ -337,7 +337,7 @@ def test_backup_then_restore_into_a_new_database_gives_the_same_rows(
 
     argv = read(tmp_path / "calls.log")
     assert argv.count("-X PUT") == 4
-    assert argv.count("curl ") == 4
+    assert argv.count("curl -q ") == 4
     assert SECRET not in argv
     assert SECRET in read(tmp_path / "curl.cfg")
     for result in (backup, restore, again, prod):

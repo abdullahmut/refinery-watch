@@ -89,7 +89,7 @@ ping() {
   [ -n "$hc_url" ] || return 0
   local url="$hc_url$1" rc=0
   [ -z "$rid" ] || url="$url?rid=$rid"
-  local args=(-fsS -m 10 --retry 3 -o /dev/null -K -)
+  local args=(-q -fsS -m 10 --retry 3 -o /dev/null -K -)
   [ $# -lt 2 ] || args+=(--data-raw "$2")
   curl "${args[@]}" 2>/dev/null <<CFG || rc=$?
 url = "$url"

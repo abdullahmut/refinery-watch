@@ -5,7 +5,7 @@
 # were set, in file order.
 
 # Keys that change how the shell, the wrappers, curl or docker behave are never taken from the file.
-RW_PROTECTED='^(PATH|BASH_ENV|ENV|HOME|SHELL|IFS|PS4|CDPATH|SHELLOPTS|BASHOPTS|BASH_[A-Z0-9_]*|POSIXLY_CORRECT|TZ|TMPDIR|LD_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|RW_[A-Z0-9_]*|[A-Z0-9_]*_PROXY|CURL_[A-Z0-9_]*|SSL_CERT_[A-Z0-9_]*|DOCKER_[A-Z0-9_]*|BACKUP_STAMP)$'
+RW_PROTECTED='^(PATH|BASH_ENV|ENV|HOME|SHELL|IFS|PS4|CDPATH|SHELLOPTS|BASHOPTS|BASH_[A-Z0-9_]*|POSIXLY_CORRECT|TZ|TMPDIR|LD_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|RW_[A-Z0-9_]*|[A-Z0-9_]*_PROXY|CURL_[A-Z0-9_]*|SSL_CERT_[A-Z0-9_]*|DOCKER_[A-Z0-9_]*|BACKUP_STAMP|XDG_CONFIG_HOME|OPENSSL_CONF|SSLKEYLOGFILE)$'
 
 load_env() {
   local file="$1" line key value n=0

@@ -84,7 +84,7 @@ age -r "$BACKUP_AGE_RECIPIENT" -o "$dump.age" "$dump"
 rm -f "$dump"
 
 put() {
-  curl -sS -f --retry 3 -K - -X PUT -T "$1" \
+  curl -q -sS -f --retry 3 -K - -X PUT -T "$1" \
     "$OBJECT_STORE_ENDPOINT/$OBJECT_STORE_BUCKET_BACKUP/$2" <<CFG
 user = "$OBJECT_STORE_BACKUP_ACCESS_KEY:$OBJECT_STORE_BACKUP_SECRET_KEY"
 aws-sigv4 = "aws:amz:$OBJECT_STORE_REGION:s3"

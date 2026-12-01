@@ -176,19 +176,22 @@ needs no database and writes nothing to one.
    standard products (`VIIRS_SNPP_SP`, `VIIRS_NOAA20_SP`) where FIRMS has published them, and
    near-real-time (NRT) where it has not, which is usually the last few months. NOAA-21 only from
    2 Nov 2026, as in record 038. The results show for each event how many scored days used SP,
-   NRT or a mix. A reply with an FRP of 10,000,000 MW or more, which the database column could
-   not hold, is treated as invalid and not cached. Requests reuse `firms.area_path`, `firms.parse_area_csv` and `firms.assign`. Each covers
-   at most 5 days, the limit in `firms.MAX_RANGE_DAYS`, on a fixed 5-day grid so that two events
-   at one plant share requests.
+   NRT or a mix. A reply with an FRP that rounds to 10,000,000 MW or more, which the database
+   column could not hold, is treated as invalid and not cached. Requests reuse
+   `firms.area_path`, `firms.parse_area_csv` and `firms.assign`. Each covers at most 5 days, the
+   limit in `firms.MAX_RANGE_DAYS`, on a fixed 5-day grid so that two events at one plant share
+   requests.
 4. Score. The method above, unchanged: `x = ln(1 + FRP sum)`, median and MAD over the scored days
    90 to 1 days before, at least 60 of them, the 0.5 floor, both satellites of the day's pair
    needed, SP over NRT, FRP rounded to two places and coordinates to five as the database
-   stores them. The SQL needs the database, so `flare.study` repeats it in Python (record 059).
+   stores them. The event study repeats it in Python (record 059).
    A parity test scores one synthetic scenario both ways and compares, for each day, the
    detection count, FRP sum, products, x, baseline median, MAD, baseline day count, z and
    `available_at`. The scenario has gaps, several detections a day, duplicate rows, FRP that
    needs rounding, SP over NRT and the switch to NOAA-21. It does not cover footprint matching,
-   which both paths take from `firms.assign`, or detections that cross midnight.
+   which both paths take from `firms.assign`. A second test pins the source of the three SQL
+   functions to `study.SCORE_VERSION`, so a change to the SQL score fails until both are
+   updated.
 5. Flag. The seeded `signal` threshold: z of 3.5 or more with at least 1 detection. `--threshold
    alert` uses z of 6.0 with at least 2.
 
@@ -206,11 +209,12 @@ needs no database and writes nothing to one.
   one keeps them, so its leads are rough.
 - **Lead or lag:** first flag time minus first news time, in hours, for each of the two
   windows. Negative means the flag came first.
-- **Quiet plant-day:** a scored day at a study plant whose 90 baseline days were all fetched
-  with no gap, that lies outside every event window (day -30 to +3) at the plant, and that has no
-  golden start date (any event type) at the plant within 7 days either side
-  (`research.QUIET_DAYS`). Regulator items are not used, as there is no database. A flag on a quiet plant-day is a false alarm. The results give both
-  counts. As in the main research, an outage nobody reported counts as a false alarm.
+- **Quiet plant-day:** a scored day at a study plant whose 90 baseline days were all scored,
+  that lies outside every event window (day -30 to +3) at the plant, and that has no golden
+  start date (any event type) at the plant within 7 days either side (`research.QUIET_DAYS`).
+  Regulator items are not used, as there is no database. A flag on a quiet plant-day is a false
+  alarm. The results give both counts. As in the main research, an outage nobody reported counts
+  as a false alarm.
 
 ### Sample
 
@@ -230,24 +234,35 @@ Sample size, quiet plant-days and false alarms: run pending.
 
 ### Running the study
 
-FIRMS allows 5,000 transactions per 10 minutes per key. The study keeps under 500 in any 10
-minutes and at least 1 s apart, the crawl delay in `data/sources.csv`. The shared fetcher also
+FIRMS allows 5,000 transactions per 10 minutes per key. The study makes at most 500 in any 10
+minutes, at least 1 s apart, the crawl delay in `data/sources.csv`. The shared fetcher also
 waits 5 s between requests, so the whole run takes about 50 minutes. Each request counts as one
 transaction, and the results file gives the count. Retries the fetcher makes after a 429 or 5xx
 reply are not in that count.
 
-With `FIRMS_MAP_KEY`, `CONTACT_EMAIL` and `REFINERY_LOCATIONS_CSV_PATH` in `.env`, from the repo
-root:
+The locations file is the one the flare footprints use (record 037, and "Flare signal" in
+`docs/runbook.md`). No such file exists yet in the repo or the research data; the owner compiles
+it by hand, one point per plant. Its header is
+`refinery_id,lat,lon,radius_m,osm_ref,source_url,verified`, with `refinery_id` from
+`refineries.csv`, `radius_m` from 500 to 10000 (blank means 2500), `osm_ref` blank or `way/123`
+or `relation/456`, and `verified` `yes` or `no`. The study needs rows only for the 7 golden
+plants. A plant with no row is reported as `no location` and not fetched.
+
+With `FIRMS_MAP_KEY`, `CONTACT_EMAIL` and `REFINERY_LOCATIONS_CSV_PATH` in `.env`, run this
+from the repo root:
 
 ```
-uv run --locked --env-file .env python -m refinery_watch.flare study --golden ../refinery-watch-research/golden/golden_v0.json --state-dir "$HOME/.refinery-watch/flare-study"
+uv run --locked --env-file .env python -m refinery_watch.flare study \
+  --golden ../refinery-watch-research/golden/golden_v0.json \
+  --state-dir "$HOME/.refinery-watch/flare-study"
 ```
 
 To resume after a stop or a failure, run the same command again. Each FIRMS reply is saved as raw
 CSV under the state folder, named by product, box and date range, and a plant whose requests all
 succeeded is recorded in `progress.json` with the score version. A rerun skips both, and
-scores saved plants again from the cache if the score version has changed. Files are written to a temporary
-name and then renamed, so a stop never leaves half a file.
+scores saved plants again from the cache if the score version has changed. A malformed
+`progress.json` is logged and ignored, and the run starts from the cache. Files are written to a
+temporary name and then renamed, so a stop never leaves half a file.
 
 The results go to `docs/research/flare-event-study-results.md`, or the path given with `--out`.
 That file is in `.gitignore`: results from real data are not committed. The command never writes

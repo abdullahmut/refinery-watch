@@ -30,8 +30,10 @@ compares each day's detection count, FRP sum, products, x, baseline median, MAD,
 count, z and `available_at`. The scenario has gaps, several detections a day, duplicate rows,
 FRP that needs rounding, SP over NRT and the switch to NOAA-21 on 2 Nov 2026.
 
-Any change to the SQL score must change `study.py`, its `SCORE_VERSION` and the parity test in
-the same commit. The new `SCORE_VERSION` makes the study score saved plants again.
+A second test hashes the source of the three SQL functions as `pg_proc` holds it and compares it
+with `study.SCORE_SQL_SHA256`, so a change to the SQL score fails loudly even if the scenario
+misses it. Any change to the SQL score must change `study.py`, its `SCORE_VERSION`,
+`SCORE_SQL_SHA256` and the parity test in the same commit. The new `SCORE_VERSION` makes the study score saved plants again.
 
 The throwaway Postgres route is rejected for now because of the setup it needs. It is the
 better choice if the study becomes a regular job, or if the score grows past what one parity

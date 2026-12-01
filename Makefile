@@ -47,10 +47,13 @@ deploy:
 	echo "deploy: not built. Operator runs this by hand." >&2
 	exit 1
 
+# Data Droplet only, from /opt/refinery-watch. The same run as the 03:30 cron line: lock, env
+# file, Healthchecks ping and log in /var/log/refinery-watch/backup.log.
 backup:
-	echo "backup: not built. Operator runs this by hand." >&2
-	exit 1
+	bash infra/ops/job.sh --lock backup --hc BACKUP backup -- infra/ops/backup.sh
 
+# Restores one backup and checks it against its manifest. Never drops or overwrites a database.
+# ARGS="--target restore_<name> --identity <age key file> --key daily/<object>.dump.age"
 restore:
-	echo "restore: not built. Operator runs this by hand." >&2
-	exit 1
+	[ -n "$(ARGS)" ] || { echo "restore: give ARGS=..., see docs/runbook.md" >&2; exit 2; }
+	bash infra/ops/restore.sh $(ARGS)

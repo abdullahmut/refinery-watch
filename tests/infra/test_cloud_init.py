@@ -205,3 +205,8 @@ def test_no_secret_words_in_rendered_text(role: str) -> None:
     text = render_text(role).lower().replace("passwordauthentication", "")
     for word in ("token", "password", "secret"):
         assert word not in text
+
+
+def test_data_box_has_age_for_the_backup() -> None:
+    assert "age" in render("data")["packages"]
+    assert "age" not in render("app")["packages"]

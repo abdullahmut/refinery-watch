@@ -95,7 +95,7 @@ COORD_STEP: Final = Decimal("0.00001")  # latitude and longitude are numeric(8,5
 SCORE_VERSION: Final = "r0012-1"
 # sha256 of the source of flare_day_figures, flare_baseline and flare_day_write, as a db test
 # reads it from pg_proc. A change to the SQL score fails that test until this is updated.
-SCORE_SQL_SHA256: Final = "409ae7dce32d598ddb17a80b0dc73aedef862dd42db5ffcfcf6342841d1619d2"
+SCORE_SQL_SHA256: Final = "657cad54b049ef55d5a91e91da9ce005ed401bfa1c7b428bd7c25d79d3571ddf"
 PROGRESS_VERSION: Final = 2
 DEFAULT_OUT: Final = Path("docs/research/flare-event-study-results.md")
 GUARDED_NAMES: Final = frozenset({"flare-lead-time.md", "flare-lead-time-results.md"})

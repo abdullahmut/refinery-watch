@@ -155,8 +155,8 @@ terraform -chdir=infra/terraform plan -out=ingest-1gb.tfplan
 terraform -chdir=infra/terraform apply ingest-1gb.tfplan
 ```
 
-`init` reads `infra/terraform/terraform.tfvars` and the local state in `infra/terraform/` (record
-006); nothing else needs a flag. The plan must show `0 to add, 1 to change, 0 to destroy`: one
+`plan` reads `infra/terraform/terraform.tfvars` and the local state in `infra/terraform/` (record
+006); nothing else needs a flag. `init` only installs the locked provider. The plan must show `0 to add, 1 to change, 0 to destroy`: one
 in-place update of `digitalocean_droplet.node["ingest"]` with `size` going to `s-1vcpu-1gb`. Stop
 if it shows anything else. After apply, copy `terraform.tfstate` off the laptop as above.
 
@@ -186,8 +186,11 @@ Symptom: a release is ready to run, or the running release is bad.
 Every box runs jobs from one image, named by digest in `/etc/refinery-watch/image` (record 034).
 The image has no entry point. A job passes its whole command:
 `docker run IMAGE python -m refinery_watch.<module> [args]`.
-Jobs are short-lived containers, so a deploy restarts nothing: the next job run uses the new image.
-Deploy outside 01:00 to 03:00 UTC, which holds the note.
+A deploy restarts nothing, because every job today is a short-lived container started by cron.
+The next job run uses the new image. Once the record 056 poll service runs from the image under
+Compose, `deploy.sh` must also recreate that service.
+
+Do not deploy from 01:00 to 03:00 UTC, when the note runs.
 
 1. Tag a commit that is on main, from the laptop, and push the tag:
 
@@ -201,7 +204,9 @@ Deploy outside 01:00 to 03:00 UTC, which holds the note.
    deploy command with the digest. Copy it from there. Never deploy by tag.
 
    After the first release only: in the package settings on GitHub, set the package to public, so
-   the boxes pull without a token.
+   the boxes pull without a token. A public image publishes `src/`. That is fine only while the
+   repo is public. If the repo is private, keep the package private and log the boxes in to GHCR
+   with a token that has only `read:packages`.
 
 3. On the laptop, check that CI built that digest from this repo:
 
@@ -219,9 +224,12 @@ Deploy outside 01:00 to 03:00 UTC, which holds the note.
    sudo bash scripts/deploy.sh ghcr.io/OWNER/refinery-watch@sha256:<digest>
    ```
 
-   The script pulls the image and stops, changing nothing, unless the image has that digest, is
-   linux/amd64, was built from the checked-out commit and starts with no network. It never
-   connects to another host. Data runs no job from the image yet, so it needs no deploy.
+   The script refuses any image whose owner differs from the checkout's `origin` remote. It pulls
+   the image and stops, changing nothing, unless the image has that digest, is linux/amd64, was
+   built from the checked-out commit and starts with no network. If `gh` is installed on the box,
+   it also runs `gh attestation verify` and stops if that fails. Without `gh` it prints that the
+   attestation was not checked there, which is why step 3 runs on the laptop. It never logs in to
+   another host. Data runs no job from the image yet, so it needs no deploy.
 
 Verify:
 

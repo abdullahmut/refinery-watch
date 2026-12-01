@@ -49,6 +49,12 @@ def test_no_entrypoint_so_the_job_command_is_passed_whole() -> None:
     assert instructions("CMD") == ['["python", "-m", "refinery_watch.sources", "--help"]']
 
 
+def test_notes_that_repo_root_is_wrong_inside_the_image() -> None:
+    assert "REPO_ROOT (parents[3])" in DOCKERFILE
+    assert "note/__main__.py" in DOCKERFILE
+    assert "extract/golden.py" in DOCKERFILE
+
+
 def test_build_context_is_an_allow_list() -> None:
     rules = [r for r in IGNORE if r and not r.startswith("#")]
     assert rules[0] == "*"

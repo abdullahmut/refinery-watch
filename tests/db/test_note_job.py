@@ -5,6 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from psycopg.types.json import Jsonb
 from tests.db.flare_helpers import add_day, add_footprint
@@ -16,7 +17,7 @@ from refinery_watch.db.connect import Conn
 from refinery_watch.db.events import database_now
 from refinery_watch.llm.client import CappedClient
 from refinery_watch.llm.pricing import SUMMARY_MODEL
-from refinery_watch.mail.resend import SendResult
+from refinery_watch.mail.resend import Email, SendResult
 from refinery_watch.note import job, render
 from refinery_watch.note.queries import load_figures, window
 from refinery_watch.note.summary import facts
@@ -244,6 +245,36 @@ def test_no_summary_and_a_failed_send(owner: Conn, app: Conn) -> None:
     app.commit()
     assert status == {"status": "failed", "error": "send_failed"}
     assert job.run(app, None, FakeMailer(), SENDER, TO) == "sent"
+
+
+def test_a_retry_after_a_lost_reply_reuses_the_date_key(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    mailer = FakeMailer()
+
+    def lost_reply(email: Email, key: str) -> None:
+        mailer.on_send = None
+        raise httpx.ReadTimeout("reply lost")
+
+    mailer.on_send = lost_reply
+    with pytest.raises(httpx.ReadTimeout):
+        job.run(app, None, mailer, SENDER, TO)
+    assert job.run(app, None, mailer, SENDER, TO) == "sent"
+    first, second = (key for _, key in mailer.sent)
+    note_date = window(app, as_of_now(app)).note_date
+    app.commit()
+    assert first == second == job.idempotency_key(note_date)
+    assert first == f"refinery-watch-note-{note_date.isoformat()}"
+
+
+def test_a_retry_after_a_timed_out_send_reuses_the_date_key(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    mailer = FakeMailer([SendResult(False, None, None, "ReadTimeout", 3)])
+    assert job.run(app, None, mailer, SENDER, TO) == "send_failed"
+    mailer.results = []
+    assert job.run(app, None, mailer, SENDER, TO) == "sent"
+    keys = {key for _, key in mailer.sent}
+    assert len(mailer.sent) == 2
+    assert len(keys) == 1
 
 
 def test_the_next_note_counts_from_the_last_sent_one(owner: Conn, app: Conn) -> None:

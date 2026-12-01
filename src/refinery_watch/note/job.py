@@ -40,6 +40,7 @@ class Built:
     note: render.Note
     html: str
     text: str
+    note_date: date
 
 
 def _jsonable(value: object) -> object:
@@ -101,7 +102,7 @@ def _insert(
     ).fetchone()
     if row is None:
         raise RuntimeError("note insert returned no row")
-    return Built(int(row["id"]), note, html, text)
+    return Built(int(row["id"]), note, html, text, figures.window.note_date)
 
 
 def build_note(
@@ -136,11 +137,17 @@ def build_note(
     return holder[-1]
 
 
+def idempotency_key(note_date: date) -> str:
+    """One key per Dubai note date. A retry after a send whose reply was lost reuses it, so the
+    provider drops the second copy instead of mailing it."""
+    return f"refinery-watch-note-{note_date.isoformat()}"
+
+
 def send_note(conn: Conn, built: Built, mailer: Mailer, sender: str, to: tuple[str, ...]) -> bool:
     email = Email(
         sender=sender, to=to, subject=built.note.subject, html=built.html, text=built.text
     )
-    result = mailer.send(email, f"refinery-watch-note-{built.note_id}")
+    result = mailer.send(email, idempotency_key(built.note_date))
     if result.ok:
         conn.execute(
             "UPDATE note SET status = 'sent', sent_at = clock_timestamp(),"

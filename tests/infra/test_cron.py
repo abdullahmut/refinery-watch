@@ -1,5 +1,6 @@
 """Checks the per-role crontabs in infra/cron offline: placement, times, locks and pings."""
 
+import csv
 import re
 import shlex
 import shutil
@@ -14,6 +15,7 @@ import pytest
 
 from refinery_watch.flare.__main__ import _parser as flare_parser
 from refinery_watch.sources.__main__ import SourceName
+from refinery_watch.sources.store import robots_cleared
 
 ROOT: Final = Path(__file__).resolve().parents[2]
 CRON_DIR: Final = ROOT / "infra" / "cron"
@@ -27,6 +29,8 @@ HEADER: Final = {
     "OPS": "/opt/refinery-watch/infra/ops",
 }
 ASSIGN: Final = re.compile(r"^([A-Z_]+)=(.*)$")
+# Sources left off the schedule until their robots status is cleared in data/sources.csv.
+NOT_SCHEDULED: Final = frozenset({"gdelt_doc"})
 
 
 @dataclass(frozen=True)
@@ -125,12 +129,12 @@ def test_every_ping_key_is_in_env_example(role: str) -> None:
         assert f"HC_URL_{line.hc}=" in example
 
 
-def test_ingest_runs_the_four_fetches_and_the_flare_fetch_under_one_lock() -> None:
+def test_ingest_runs_the_cleared_fetches_and_the_flare_fetch_under_one_lock() -> None:
     jobs = lines("ingest")
     assert {j.lock for j in jobs} == {"ingest"}
     fetches = [j for j in jobs if j.hc == "FETCH"]
     sources = {j.command[-1] for j in fetches}
-    assert sources == set(get_args(SourceName))
+    assert sources == set(get_args(SourceName)) - NOT_SCHEDULED
     for j in fetches:
         assert j.command[:2] == ("$OPS/in-image.sh", "192m")
         assert j.command[2:5] == ("python", "-m", "refinery_watch.sources")
@@ -146,6 +150,13 @@ def test_ingest_runs_the_four_fetches_and_the_flare_fetch_under_one_lock() -> No
         "fetch",
     )
     assert flare_parser().parse_args(list(flare[0].command[5:])).command == "fetch"
+
+
+def test_a_source_is_off_the_schedule_only_while_it_is_not_cleared() -> None:
+    with (ROOT / "data" / "sources.csv").open(encoding="utf-8", newline="") as f:
+        status = {row["source_id"]: row["robots_status"] for row in csv.DictReader(f)}
+    for source in NOT_SCHEDULED:
+        assert not robots_cleared(status[source]), f"{source} is cleared: add it to ingest.cron"
 
 
 def test_app_runs_extraction_and_the_note_with_their_own_locks() -> None:

@@ -698,7 +698,6 @@ Every job runs from host cron (record 030) at a fixed UTC time. Each Droplet has
 | --- | --- | --- | --- | --- | --- | --- |
 | fetch hp_news | ingest | `5 0,2-23 * * *` | ingest | 54 min | 25 min | `HC_URL_FETCH` |
 | fetch hp_refining | ingest | `15 0,2-23 * * *` | ingest | 44 min | 25 min | `HC_URL_FETCH` |
-| fetch gdelt_doc | ingest | `25 0,2-23 * * *` | ingest | 34 min | 25 min | `HC_URL_FETCH` |
 | fetch eia_wpsr | ingest | `35 0,2-23 * * *` | ingest | 24 min | 25 min | `HC_URL_FETCH` |
 | flare fetch and score | ingest | `40 0,3,6,9,12,15,18,21 * * *` | ingest | 19 min | 25 min | `HC_URL_FLARE` |
 | extract | app | `45 0,2-23 * * *` | extract | 14 min | 40 min | `HC_URL_EXTRACT` |
@@ -749,7 +748,7 @@ the job starts. An empty key means no ping and one `no ping` line in the job log
 
 | Check | Box | Cron expression |
 | --- | --- | --- |
-| `HC_URL_FETCH` | ingest | `5,15,25,35 0,2-23 * * *` |
+| `HC_URL_FETCH` | ingest | `5,15,35 0,2-23 * * *` |
 | `HC_URL_FLARE` | ingest | `40 */3 * * *` |
 | `HC_URL_EXTRACT` | app | `45 0,2-23 * * *` |
 | `HC_URL_NOTE` | app | `0 2 * * *` |
@@ -757,9 +756,11 @@ the job starts. An empty key means no ping and one `no ping` line in the job log
 
 The note's retries at 02:20 and 03:00 also ping. That is fine: a retry after a sent note exits 0.
 
-`gdelt_doc` is in the ingest crontab, but its source is seeded `unchecked`. Until its robots
-status is cleared it exits 1 every hour, and the shared `HC_URL_FETCH` check reports a failure
-each time. Clear the source, or expect that alert, before setting `HC_URL_FETCH`.
+`gdelt_doc` is not in the ingest crontab. Its source is seeded `unchecked`, so every run would
+exit 1 and fail the shared `HC_URL_FETCH` check. It comes back once the source is cleared in
+`data/sources.csv`: add its line to `infra/cron/ingest.cron` at minute 25, with `--wait 2040`
+and `--timeout 1500` like the other fetches, add 25 to the `HC_URL_FETCH` check's minutes, and
+remove `gdelt_doc` from `NOT_SCHEDULED` in `tests/infra/test_cron.py`.
 
 Verify on each box:
 

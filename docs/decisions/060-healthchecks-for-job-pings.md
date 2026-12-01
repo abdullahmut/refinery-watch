@@ -38,7 +38,7 @@ DSN on the data box, and no monitor schedule to keep in step with the crontab fr
 ## Consequences
 
 The schedule of each check is typed into Healthchecks by hand and must match `infra/cron/`. The
-four fetches share one check, so a single source that stops running is not noticed while the
+fetches share one check, so a single source that stops running is not noticed while the
 others still ping. Splitting it later means new `HC_URL_FETCH_<SOURCE>` keys and a `--hc` change in
 `ingest.cron`. Sentry error capture from 032 still applies when it is built. To undo, point
 `ping()` in `job.sh` at another service.

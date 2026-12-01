@@ -5,20 +5,106 @@ commands and how to verify.
 
 ## Index
 
+- [Run it locally](#run-it-locally): one live run on the laptop, from an empty database to a
+  sent note.
+- [Reset the laptop database](#reset-the-laptop-database): clean local start.
 - [Provision a fresh stack](#provision-a-fresh-stack): no Droplets, or a rebuild.
-- [Deploy](#deploy): ship a release image to the Droplets, or roll it back.
 - [SSH unreachable after first boot](#ssh-unreachable-after-first-boot): timeout or refusal.
 - [Start Postgres on the data Droplet](#start-postgres-on-the-data-droplet): new data Droplet.
 - [Postgres down after a reboot](#postgres-down-after-a-reboot): container exited.
 - [How each job connects to Postgres](#how-each-job-connects-to-postgres): which role, which
   variables, where the owner password lives.
 - [Rotate a database password](#rotate-a-database-password): leaked or due.
-- [Reset the laptop database](#reset-the-laptop-database): clean local start.
 - [Create the R2 buckets and tokens](#create-the-r2-buckets-and-tokens): first object store setup.
 - [Flare signal](#flare-signal): first setup, and when a flare job fails.
 - [Scheduled jobs and pings](#scheduled-jobs-and-pings): the crontabs, the wrapper, Healthchecks.
 - [Backups and restores](#backups-and-restores): the nightly dump, the monthly restore test, a
   rebuild.
+- [Deploy](#deploy): ship a release image to the Droplets, or roll it back.
+- [Change a Droplet in Terraform](#change-a-droplet-in-terraform): what reaches a running box,
+  and the ingest resize to 1 GB.
+
+A new stack, in order: provision, start Postgres, create the R2 buckets, deploy the first release
+(it writes the image file the jobs run), install each crontab, load the flare footprints and
+history, then run one backup by hand.
+
+## Run it locally
+
+Symptom: you want one real run on the laptop, from an empty database to a sent note.
+
+Likely cause: first setup, or a check after a change.
+
+The run makes paid model calls, under the daily cap, and sends a real email to
+`NOTE_RECIPIENTS`. It needs Docker, uv, GNU Make and bash; on Windows use Git Bash.
+
+Copy `.env.example` to `.env` at the repo root and fill in every key the script requires:
+`POSTGRES_PASSWORD`, `PG_HOST`, `PG_OWNER_PASSWORD`, `PG_APP_PASSWORD`, `CONTACT_EMAIL`,
+`EIA_API_KEY`, `REFINERIES_CSV_PATH`, `OBJECT_STORE_ENDPOINT`, `OBJECT_STORE_REGION`,
+`OBJECT_STORE_BUCKET_RAW`, `OBJECT_STORE_ACCESS_KEY`, `OBJECT_STORE_SECRET_KEY`,
+`ANTHROPIC_API_KEY`, `RESEND_API_KEY`, `NOTE_RECIPIENTS` and `NOTE_FROM`. `PG_HOST` must be
+`127.0.0.1` or `localhost`. `APP_DATABASE_URL` and `OWNER_DATABASE_URL` must be unset.
+`REFINERIES_CSV_PATH` must name a file. The object store keys are a read-write token for the raw
+bucket, because the fetches write raw documents.
+
+Check the file first. This reads `.env`, or the file in `ENV_FILE`, and prints no value:
+
+```
+bash scripts/live-run.sh --check
+```
+
+It warns about every key whose unquoted value holds ` #`, since everything after it is read as a
+comment. Quote such values or put comments on their own line. Keys such as `PATH`, `HOME` and
+`PYTHON*` in the file are ignored and named.
+
+Then the run. It reads `.env` at the repo root only, as `make up` does:
+
+```
+bash scripts/live-run.sh
+```
+
+Port 5432 must be free. The script stops if any container other than the local stack publishes
+it, and names the container. The steps, in order: `make up`, migrate, seed sources and
+refineries, fetch `hp_news`, `hp_refining` and `eia_wpsr`, the flare step, extract, then build and
+send the note. Each step prints its name and the UTC time. The script stops at the first failing
+step and says `FAILED at step '<name>'`.
+
+The flare step is optional. It runs only when `FIRMS_MAP_KEY` is set and
+`REFINERY_LOCATIONS_CSV_PATH` names a file; otherwise it prints `skip:` and the run goes on. It
+runs `python -m refinery_watch.flare footprints --circles`, then `python -m refinery_watch.flare
+fetch`. A failure in either prints `WARN` and the run goes on to the note. See
+[Flare signal](#flare-signal) for the locations file.
+
+Verify: the last line is `live-run: done.`, and the note step says `sent`, `already_sent` or
+`already_running`. Exit 75 from the note means another note run held the lock; this run sent
+nothing, and the script does not count it as a failure. Run again the same day and each fetch
+inside its interval logs `status=skipped`, and the note says `already_sent`.
+
+## Reset the laptop database
+
+Symptom: the laptop database needs a clean start, or the test roles are missing because the volume
+was created before `20-test-roles.sql` existed. Init scripts run only on an empty volume.
+
+Likely cause: the volume `refinery-watch-local_pgdata` already holds an older cluster. The laptop
+stack runs as project `refinery-watch-local`, so it never shares a volume with the Droplet stack.
+
+Laptop only. Never on the Droplet: this deletes all data.
+
+```
+make down
+docker volume rm refinery-watch-local_pgdata
+make up
+```
+
+An older laptop volume named `refinery-watch-data_pgdata` is no longer used. Remove it with
+`docker volume rm refinery-watch-data_pgdata` if it exists.
+
+Verify, over the container's own socket:
+
+```
+docker compose -p refinery-watch-local --env-file .env -f infra/compose/data/compose.yaml -f infra/compose/data/compose.local.yaml exec -T -e PGPASSWORD=refinery_test_owner postgres psql -U refinery_test_owner -d refinery_watch_test -c 'select 1'
+```
+
+The output shows one row with `1`.
 
 ## Provision a fresh stack
 
@@ -110,58 +196,6 @@ Verify:
 - `ssh -o PubkeyAuthentication=no -p <ssh_port> deploy@<public ip>` is refused.
 - `nc -vz -w 5 <data public ip> 5432` times out.
 
-### What changes reach running Droplets
-
-The Droplet resource ignores `user_data` and `ssh_keys`. Editing `ssh_public_key`, `repo_url`,
-`repo_ref` or the cloud-init files changes nothing on a running box and never destroys one. They
-reach only new Droplets.
-
-Changing `ssh_port` moves the firewall on running Droplets at once. Change it only together with
-`-replace` on every Droplet, or move sshd by hand first. If the firewall moves first, sshd is still
-on the old port and every box is unreachable. Use the Recovery Console entry below to recover.
-
-Changing a size in `droplet_sizes` resizes the box in place and powers it off. Do it in a quiet
-window, and stop the Compose stack on the box first.
-
-Changing `vpc_ip_range` replaces the VPC, so it replaces all three Droplets, including the data
-disk. Do not change it once the data box holds data.
-
-To apply a cloud-init change to one box, replace it on purpose:
-
-```
-terraform apply -replace='digitalocean_droplet.node["ingest"]'
-```
-
-Replacing the data Droplet deletes its disk. Do not do that once it holds data.
-
-If apply fails on the SSH key with a duplicate error, the same key is already uploaded to the
-account. Delete the old upload in the control panel, or import it by its numeric ID:
-
-```
-doctl compute ssh-key list
-terraform import digitalocean_ssh_key.operator <numeric key id>
-```
-
-### Move ingest to 1 GB
-
-Record 056 moves ingest from `s-1vcpu-512mb-10gb` to `s-1vcpu-1gb`. Do it outside 01:00 to 03:00
-UTC. The resize powers the box off, and its disk grows from 10 GB to 25 GB. A grown disk cannot
-shrink, so ingest can never go back to the 512 MB size. From the repo root:
-
-```
-read -rs DIGITALOCEAN_TOKEN && export DIGITALOCEAN_TOKEN
-terraform -chdir=infra/terraform init -lockfile=readonly
-terraform -chdir=infra/terraform plan -out=ingest-1gb.tfplan
-terraform -chdir=infra/terraform apply ingest-1gb.tfplan
-```
-
-`plan` reads `infra/terraform/terraform.tfvars` and the local state in `infra/terraform/` (record
-006); nothing else needs a flag. `init` only installs the locked provider. The plan must show `0 to add, 1 to change, 0 to destroy`: one
-in-place update of `digitalocean_droplet.node["ingest"]` with `size` going to `s-1vcpu-1gb`. Stop
-if it shows anything else. After apply, copy `terraform.tfstate` off the laptop as above.
-
-Verify on ingest after it answers on SSH: `free -m` shows a total near 1000 MB, not near 450 MB.
-
 ### Weekly reboot
 
 Unattended upgrades install kernel fixes but never reboot. Once a week, on each Droplet:
@@ -178,88 +212,6 @@ sudo reboot
 ```
 
 Verify with `uptime` after login.
-
-## Deploy
-
-Symptom: a release is ready to run, or the running release is bad.
-
-Every box runs jobs from one image, named by digest in `/etc/refinery-watch/image` (record 034).
-The image has no entry point. A job passes its whole command:
-`docker run IMAGE python -m refinery_watch.<module> [args]`.
-A deploy restarts nothing, because every job today is a short-lived container started by cron.
-The next job run uses the new image. Once the record 056 poll service runs from the image under
-Compose, `deploy.sh` must also recreate that service.
-
-Do not deploy from 01:00 to 03:00 UTC, when the note runs.
-
-1. Tag a commit that is on main, from the laptop, and push the tag:
-
-   ```
-   git tag -s vX.Y.Z <commit>
-   git push origin vX.Y.Z
-   ```
-
-2. The `release` workflow runs the CI checks, then builds the image and pushes it to
-   `ghcr.io/OWNER/refinery-watch` as `vX.Y.Z` and as the commit SHA. Its job summary prints the
-   deploy command with the digest. Copy it from there. Never deploy by tag.
-
-   After the first release only: in the package settings on GitHub, set the package to public, so
-   the boxes pull without a token. A public image publishes `src/`. That is fine only while the
-   repo is public. If the repo is private, keep the package private and log the boxes in to GHCR
-   with a token that has only `read:packages`.
-
-3. On the laptop, check that CI built that digest from this repo:
-
-   ```
-   gh attestation verify oci://ghcr.io/OWNER/refinery-watch@sha256:<digest> --repo OWNER/refinery-watch
-   ```
-
-4. On ingest, then app, check out the tag and run the deploy script:
-
-   ```
-   ssh -p <ssh_port> deploy@<public ip>
-   cd /opt/refinery-watch
-   git fetch --depth 1 origin tag vX.Y.Z
-   git checkout --detach vX.Y.Z
-   sudo bash scripts/deploy.sh ghcr.io/OWNER/refinery-watch@sha256:<digest>
-   ```
-
-   The script refuses any image whose owner differs from the checkout's `origin` remote. It pulls
-   the image and stops, changing nothing, unless the image has that digest, is linux/amd64, was
-   built from the checked-out commit and starts with no network. If `gh` is installed on the box,
-   it also runs `gh attestation verify` and stops if that fails. Without `gh` it prints that the
-   attestation was not checked there, which is why step 3 runs on the laptop. It never logs in to
-   another host. Data runs no job from the image, only the backup host script, so it needs no
-   deploy.
-
-5. `deploy.sh` only writes the image ref. It does not touch the crontab. On a new box, or when
-   `infra/cron/` changed in this release, install the schedule from the same checkout, as in
-   [Scheduled jobs and pings](#scheduled-jobs-and-pings). Do this on data too, with role `data`:
-
-   ```
-   sudo infra/ops/install-cron.sh <ingest|app|data>
-   ```
-
-Verify:
-
-```
-bash /opt/refinery-watch/scripts/deploy.sh --status
-tail -n 3 /etc/refinery-watch/deploy.log
-```
-
-`current` is the new ref and `previous` is the one before.
-
-Rollback: check out the previous release tag, then swap back to the previous image:
-
-```
-cd /opt/refinery-watch
-git fetch --depth 1 origin tag vX.Y.W
-git checkout --detach vX.Y.W
-sudo bash scripts/deploy.sh --rollback
-```
-
-If the script says the image is from another commit, check out the tag for that commit and run it
-again. `--rollback` run twice returns to the newer release.
 
 ## SSH unreachable after first boot
 
@@ -322,8 +274,8 @@ If `ssh.socket` is not enabled, run `systemctl restart ssh.service` instead.
 
 If a package step failed, fix the cause shown by `journalctl` and run the failed step by hand.
 Do not run `cloud-init clean`. It re-runs `runcmd` on the next boot, and the clone fails because
-`/opt/refinery-watch` already exists. To rebuild from scratch, replace the Droplet instead, as
-above, on a box that holds no data.
+`/opt/refinery-watch` already exists. To rebuild from scratch, replace the Droplet instead, as in
+[Change a Droplet in Terraform](#change-a-droplet-in-terraform), on a box that holds no data.
 
 Verify: from the laptop, `ssh -p <ssh_port> deploy@<public ip>` logs in, and
 `nc -vz -w 5 <public ip> 22` times out.
@@ -463,33 +415,6 @@ unset PGPASSWORD
 The output shows one row. Then run the same three lines again and type the old password. The
 output must say `password authentication failed for user "refinery_app"`.
 
-## Reset the laptop database
-
-Symptom: the laptop database needs a clean start, or the test roles are missing because the volume
-was created before `20-test-roles.sql` existed. Init scripts run only on an empty volume.
-
-Likely cause: the volume `refinery-watch-local_pgdata` already holds an older cluster. The laptop
-stack runs as project `refinery-watch-local`, so it never shares a volume with the Droplet stack.
-
-Laptop only. Never on the Droplet: this deletes all data.
-
-```
-make down
-docker volume rm refinery-watch-local_pgdata
-make up
-```
-
-An older laptop volume named `refinery-watch-data_pgdata` is no longer used. Remove it with
-`docker volume rm refinery-watch-data_pgdata` if it exists.
-
-Verify, over the container's own socket:
-
-```
-docker compose -p refinery-watch-local --env-file .env -f infra/compose/data/compose.yaml -f infra/compose/data/compose.local.yaml exec -T -e PGPASSWORD=refinery_test_owner postgres psql -U refinery_test_owner -d refinery_watch_test -c 'select 1'
-```
-
-The output shows one row with `1`.
-
 ## Create the R2 buckets and tokens
 
 Symptom: raw documents or backups fail to upload, or the object store has never been set up.
@@ -620,12 +545,20 @@ with no footprint.
 The method, its limits and its status are in `docs/research/flare-lead-time.md`. The signal is a
 cross-check. It is not a confirmed outage and not capacity.
 
+The live fetch takes VIIRS near-real-time (NRT) detections from NOAA-20 and NOAA-21, for the
+last three UTC days, and scores the plant-days it touched. S-NPP NRT ended on 2 Nov 2026; S-NPP
+is used only for days before that, in the backfill. Footprints are circles round each plant's
+point in the locations file, written by `footprints --circles`, because the Overpass source is
+not cleared. The note shows one flare line, for the latest complete UTC day only: a day that has
+ended, whose 3 hours of FIRMS latency have passed, and whose every plant row was scored after
+that.
+
 ### Settings
 
 The owner adds these to `.env` by hand. Values never go in a committed file.
 
 ```
-# Flare signal, ingest only.
+# Flare signal, ingest only. On the laptop, live-run.sh reads the same two keys.
 FIRMS_MAP_KEY=
 REFINERY_LOCATIONS_CSV_PATH=
 # Flare alerts and the note, app only.
@@ -647,8 +580,10 @@ and blank means 2500. `osm_ref` is blank or `way/123` or
 
 ### Before the first run
 
-Check both robots.txt files by eye. If either disallows `/api/`, stop. The fetcher will refuse the
-path, and we do not work round it.
+`nasa_firms` is seeded with robots status `allowed_crawl_delay_1s`: robots.txt allowed `/api/`
+with a crawl delay of 1 s when it was checked. `osm_overpass` is seeded `unchecked`, so the
+Overpass job refuses to run. Check both robots.txt files by eye again before the first run. If
+FIRMS now disallows `/api/`, stop. The fetcher will refuse the path, and we do not work round it.
 
 ```
 export CONTACT_EMAIL='<your contact address>'
@@ -663,9 +598,8 @@ Request a MAP_KEY in a browser at `https://firms.modaps.eosdis.nasa.gov/api/map_
 arrives by email. Put it in the ingest `.env` as `FIRMS_MAP_KEY`. Never paste it into a file in the
 repo, a command line that is logged, or a chat.
 
-The two source rows, `osm_overpass` and `nasa_firms`, load with robots status `unchecked`. Both
-jobs refuse an uncleared status. After the robots check, set the status in `data/sources.csv` to
-the one that matches what you read, and load the sources again.
+To turn Overpass on, set the `osm_overpass` status in `data/sources.csv` to the one that matches
+what you read, by pull request, and load the sources again. Until then use circles.
 
 Save one real reply of each kind so the parser tests can run on real files. Put them under
 `tests/fixtures/sources/overpass/` and `tests/fixtures/sources/firms/`. Check that the key is not in
@@ -686,13 +620,13 @@ Run these in order, by hand.
 
 1. Compile `refinery_locations.csv` for the plants in `refineries.csv`. Put it where
    `REFINERY_LOCATIONS_CSV_PATH` points on ingest.
-2. Load the two source rows with the sources seed.
-3. `python -m refinery_watch.flare footprints` on ingest. It does at most 100 plants a run, new
-   plants first. Repeat until every plant has a footprint. Count the `point_radius` rows in
-   `plant_footprint`. Those plants use a circle round the point, and every output says so.
-   While Overpass is off, run `python -m refinery_watch.flare footprints --circles` instead. It
-   writes a circle for each plant in the locations file and sends no request. It never replaces
-   an OSM outline already stored.
+2. Load the source rows with `python -m refinery_watch.db.seed sources`, as the owner role.
+3. `python -m refinery_watch.flare footprints --circles`. It writes a circle for each plant in
+   the locations file and sends no request. It never replaces an OSM outline already stored.
+   Every output names a circle footprint as approximate. Only once `osm_overpass` is cleared, run
+   `python -m refinery_watch.flare footprints` instead: it does at most 100 plants a run, new
+   plants first, and writes a flagged circle where OSM has no outline. Repeat it until every
+   plant has a footprint.
 4. `python -m refinery_watch.flare backfill --from <today minus 455 days> --to <yesterday>`.
    Each run takes at most 150 requests and picks up where the last one stopped. Repeat until the
    job note stops saying requests are left. The backfill uses the FIRMS data availability list
@@ -704,16 +638,29 @@ Run these in order, by hand.
 6. `python -m refinery_watch.flare alert` on app. This is a dry run. It prints the subject and body
    of each alert that would go out, and writes and sends nothing. Read the output.
 7. `flare fetch` is already in `infra/cron/ingest.cron`, every 3 hours at minute 40 under the
-   ingest job lock. Until step 2 clears the sources it exits 1 and logs `robots status is not a
-   clear allow`, so leave `HC_URL_FLARE` empty until then. `flare alert --send` is not in the crontab yet. Add it to `infra/cron/app.cron` by pull
-   request: every 30 minutes, with its own lock and a 128 MB limit.
+   ingest job lock. Until step 3 has run it exits 1 and logs `no footprints; run the footprints
+   command first`, so leave `HC_URL_FLARE` empty until then. `flare alert --send` is not in the
+   crontab yet. Add it to `infra/cron/app.cron` by pull request: every 30 minutes, with its own
+   lock and a 128 MB limit.
+
+Step 3 reads the locations file. On a Droplet, jobs run in the image, which holds
+`data/sources.csv` but mounts no host file, so the locations file is not visible there. No tested
+command runs step 3 on a Droplet yet. Settle it before the first load on ingest.
 
 Exit codes: 0 ok, 1 failed, 2 setting or usage, 3 refused. Each job writes a `job_run` row.
 
+### Event study
+
+The event study runs on the laptop, needs no database and writes nothing to one. It reads
+`FIRMS_MAP_KEY`, `CONTACT_EMAIL` and the locations file, and takes about 50 minutes. The command,
+how it resumes and where the results go are under "Running the study" in
+`docs/research/flare-lead-time.md`. The run is pending.
+
 ### When it fails
 
-- **The job says the robots status is not a clear allow.** The source row is still `unchecked`.
-  Check robots.txt by eye, then change the row. Do not edit the database by hand.
+- **The job says the robots status is not a clear allow.** The source row is not cleared, as
+  `osm_overpass` is as seeded. Check robots.txt by eye, then change the row in
+  `data/sources.csv` and load the sources again. Do not edit the database by hand.
 - **`host_blocked` or a 4xx in the note.** The host refused us. The job stops for that host. Do not
   retry in a loop. Wait, and read the host's usage page.
 - **`no footprints; run the footprints command first`.** Run step 3 above.
@@ -782,7 +729,8 @@ how bash, curl, docker or the wrapper behave are dropped and named in the log: `
 `TMPDIR`, `*_PROXY`, `CURL_*`, `SSL_CERT_*`, `DOCKER_*`, `BASH_*`, `RW_*`, `BACKUP_STAMP` and
 similar. A malformed line is reported by line number, never by its text.
 
-Install, as root on the Droplet, after `.env` and the image file are in place:
+Install, as root on the Droplet, after `.env` and the image file are in place. On a new box the
+first run of `scripts/deploy.sh` writes the image file (see [Deploy](#deploy)):
 
 ```
 cd /opt/refinery-watch
@@ -804,6 +752,10 @@ the job starts. An empty key means no ping and one `no ping` line in the job log
 | `HC_URL_BACKUP` | data | `30 3 * * *` |
 
 The note's retries at 02:20 and 03:00 also ping. That is fine: a retry after a sent note exits 0.
+
+`gdelt_doc` is in the ingest crontab, but its source is seeded `unchecked`. Until its robots
+status is cleared it exits 1 every hour, and the shared `HC_URL_FETCH` check reports a failure
+each time. Clear the source, or expect that alert, before setting `HC_URL_FETCH`.
 
 Verify on each box:
 
@@ -946,3 +898,146 @@ Delete `transfer/` and `transfer.key` on the laptop too.
 
 Verify: the output says `restore: refinery_watch matches the manifest`. Then run a backup by hand
 as above and install the crontab.
+
+## Deploy
+
+Symptom: a release is ready to run, or the running release is bad.
+
+Every box runs jobs from one image, named by digest in `/etc/refinery-watch/image` (record 034).
+The image has no entry point. A job passes its whole command:
+`docker run IMAGE python -m refinery_watch.<module> [args]`.
+A deploy restarts nothing, because every job today is a short-lived container started by cron.
+The next job run uses the new image. Once the record 056 poll service runs from the image under
+Compose, `deploy.sh` must also recreate that service.
+
+Do not deploy from 01:00 to 03:00 UTC, when the note runs.
+
+1. Tag a commit that is on main, from the laptop, and push the tag:
+
+   ```
+   git tag -s vX.Y.Z <commit>
+   git push origin vX.Y.Z
+   ```
+
+2. The `release` workflow runs the CI checks, then builds the image and pushes it to
+   `ghcr.io/OWNER/refinery-watch` as `vX.Y.Z` and as the commit SHA. Its job summary prints the
+   deploy command with the digest. Copy it from there. Never deploy by tag.
+
+   After the first release only: in the package settings on GitHub, set the package to public, so
+   the boxes pull without a token. A public image publishes `src/`. That is fine only while the
+   repo is public. If the repo is private, keep the package private and log the boxes in to GHCR
+   with a token that has only `read:packages`.
+
+3. On the laptop, check that CI built that digest from this repo:
+
+   ```
+   gh attestation verify oci://ghcr.io/OWNER/refinery-watch@sha256:<digest> --repo OWNER/refinery-watch
+   ```
+
+4. On ingest, then app, check out the tag and run the deploy script:
+
+   ```
+   ssh -p <ssh_port> deploy@<public ip>
+   cd /opt/refinery-watch
+   git fetch --depth 1 origin tag vX.Y.Z
+   git checkout --detach vX.Y.Z
+   sudo bash scripts/deploy.sh ghcr.io/OWNER/refinery-watch@sha256:<digest>
+   ```
+
+   The script refuses any image whose owner differs from the checkout's `origin` remote. It pulls
+   the image and stops, changing nothing, unless the image has that digest, is linux/amd64, was
+   built from the checked-out commit and starts with no network. If `gh` is installed on the box,
+   it also runs `gh attestation verify` and stops if that fails. Without `gh` it prints that the
+   attestation was not checked there, which is why step 3 runs on the laptop. It never logs in to
+   another host. Data runs no job from the image, only the backup host script, so it needs no
+   deploy.
+
+5. `deploy.sh` only writes the image ref. It does not touch the crontab. On a new box, or when
+   `infra/cron/` changed in this release, install the schedule from the same checkout, as in
+   [Scheduled jobs and pings](#scheduled-jobs-and-pings). Do this on data too, with role `data`:
+
+   ```
+   sudo infra/ops/install-cron.sh <ingest|app|data>
+   ```
+
+Verify:
+
+```
+bash /opt/refinery-watch/scripts/deploy.sh --status
+tail -n 3 /etc/refinery-watch/deploy.log
+```
+
+`current` is the new ref and `previous` is the one before.
+
+Rollback: check out the previous release tag, then swap back to the previous image:
+
+```
+cd /opt/refinery-watch
+git fetch --depth 1 origin tag vX.Y.W
+git checkout --detach vX.Y.W
+sudo bash scripts/deploy.sh --rollback
+```
+
+If the script says the image is from another commit, check out the tag for that commit and run it
+again. `--rollback` run twice returns to the newer release.
+
+## Change a Droplet in Terraform
+
+Symptom: a Terraform variable or a Droplet size must change on a running stack.
+
+Likely cause: a planned change, such as the ingest resize below.
+
+### What changes reach running Droplets
+
+The Droplet resource ignores `user_data` and `ssh_keys`. Editing `ssh_public_key`, `repo_url`,
+`repo_ref` or the cloud-init files changes nothing on a running box and never destroys one. They
+reach only new Droplets.
+
+Changing `ssh_port` moves the firewall on running Droplets at once. Change it only together with
+`-replace` on every Droplet, or move sshd by hand first. If the firewall moves first, sshd is still
+on the old port and every box is unreachable. Recover with the Recovery Console, as in
+[SSH unreachable after first boot](#ssh-unreachable-after-first-boot).
+
+Changing a size in `droplet_sizes` resizes the box in place and powers it off. Do it in a quiet
+window, and stop the Compose stack on the box first.
+
+Changing `vpc_ip_range` replaces the VPC, so it replaces all three Droplets, including the data
+disk. Do not change it once the data box holds data.
+
+To apply a cloud-init change to one box, replace it on purpose:
+
+```
+terraform apply -replace='digitalocean_droplet.node["ingest"]'
+```
+
+Replacing the data Droplet deletes its disk. Do not do that once it holds data.
+
+If apply fails on the SSH key with a duplicate error, the same key is already uploaded to the
+account. Delete the old upload in the control panel, or import it by its numeric ID:
+
+```
+doctl compute ssh-key list
+terraform import digitalocean_ssh_key.operator <numeric key id>
+```
+
+### Move ingest to 1 GB
+
+Record 056 moves ingest from `s-1vcpu-512mb-10gb` to `s-1vcpu-1gb`. Do it outside 01:00 to 03:00
+UTC. The resize powers the box off, and its disk grows from 10 GB to 25 GB. A grown disk cannot
+shrink, so ingest can never go back to the 512 MB size. A fresh stack needs none of this: its
+first apply creates ingest at 1 GB. From the repo root:
+
+```
+read -rs DIGITALOCEAN_TOKEN && export DIGITALOCEAN_TOKEN
+terraform -chdir=infra/terraform init -lockfile=readonly
+terraform -chdir=infra/terraform plan -out=ingest-1gb.tfplan
+terraform -chdir=infra/terraform apply ingest-1gb.tfplan
+```
+
+`plan` reads `infra/terraform/terraform.tfvars` and the local state in `infra/terraform/` (record
+006); nothing else needs a flag. `init` only installs the locked provider. The plan must show
+`0 to add, 1 to change, 0 to destroy`: one in-place update of `digitalocean_droplet.node["ingest"]`
+with `size` going to `s-1vcpu-1gb`. Stop if it shows anything else. After apply, copy
+`terraform.tfstate` off the laptop, as in [Provision a fresh stack](#provision-a-fresh-stack).
+
+Verify on ingest after it answers on SSH: `free -m` shows a total near 1000 MB, not near 450 MB.

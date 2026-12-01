@@ -48,9 +48,11 @@ outage service.
 
 ## Data
 
-Suomi NPP and NOAA-20, through the FIRMS area API (record 038). For each plant, day and satellite
-the standard product (SP) is used if it was fetched, otherwise the near-real-time product (NRT).
-A day is scored only when both satellites were fetched for it. NOAA-21 is left out.
+Two VIIRS satellites per day, through the FIRMS area API (record 038): Suomi NPP and NOAA-20 up to
+1 Nov 2026, NOAA-20 and NOAA-21 from 2 Nov 2026, when S-NPP NRT ended. For each plant, day and
+satellite the standard product (SP) is used if it was fetched, otherwise the near-real-time
+product (NRT). A day is scored only when both satellites of its pair were fetched for it. A
+baseline that spans 2 Nov 2026 mixes the two pairs.
 
 A plant's footprint is an OpenStreetMap polygon that contains the operator's point, or a circle
 round the point when none does (record 037). A detection counts if it is inside the footprint or

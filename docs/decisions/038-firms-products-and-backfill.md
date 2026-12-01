@@ -32,3 +32,20 @@ The baseline compares like with like. The research can measure lead time on hist
 lead times rest on the 3-hour assumption, and the write-up says so. The backfill is about 1,500
 requests for a year and resumes where it stopped, so the operator runs it in short batches. Adding
 NOAA-21 later is a new satellite value and a fresh baseline, which needs its own record.
+
+## Amendment, 2026-12-01: NOAA-21 replaces Suomi NPP
+
+S-NPP NRT ended on 2 Nov 2026, so the live fetch could no longer score a day on the pair above.
+The live fetch now asks for NOAA-20 and NOAA-21 NRT. A UTC day from 2 Nov 2026 on is scored on
+NOAA-20 and NOAA-21. A day before it is still scored on S-NPP and NOAA-20, so the backfill and the
+event study keep the S-NPP and NOAA-20 standard products for history. The backfill asks for S-NPP
+only up to 1 Nov 2026 and for NOAA-21 only from 2 Nov 2026.
+
+The date is in two places, `flare.firms.NOAA21_FROM` and the SQL function `flare_satellites`
+(migration r0012), and a test checks they agree. `flare_day_figures` counts only coverage from the
+day's pair, so extra coverage from a third satellite does not stop a day being scored.
+
+There is no fresh baseline. For 90 days after the change a baseline mixes days scored on the old
+pair with days on the new one. Both pairs carry the same VIIRS instrument and 375 m product, so
+the rate should move little, but this has not been measured. The research figures do not yet
+split days before and after the change.

@@ -1,6 +1,7 @@
 """The extraction job against a migrated, seeded schema, as the app role."""
 
 import json
+import logging
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -471,7 +472,10 @@ def test_a_hash_mismatch_is_a_pipeline_error_with_no_call(conn: Conn) -> None:
     assert detail == "load_failed: HashMismatch"
 
 
-def test_a_missing_object_is_a_pipeline_error_with_no_call(conn: Conn) -> None:
+def test_a_missing_object_is_a_pipeline_error_with_no_call(
+    conn: Conn, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="refinery_watch.extract.pipeline")
     job = Job(conn)
     doc = store_article(conn, job.store, "testville_fire.html")
     job.store.objects.clear()
@@ -479,7 +483,8 @@ def test_a_missing_object_is_a_pipeline_error_with_no_call(conn: Conn) -> None:
     assert job.api.calls == []
     ((reason, detail),) = job.reviews()
     assert reason == "pipeline_error"
-    assert detail == "load_failed: ObjectStoreError"
+    assert detail == "load_failed: ObjectStoreError NoSuchKey"
+    assert "load_failed: ObjectStoreError NoSuchKey" in caplog.text
 
 
 def open_review(conn: Conn, doc: int, reason: str, candidate: str) -> int:

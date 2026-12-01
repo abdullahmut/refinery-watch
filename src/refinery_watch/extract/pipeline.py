@@ -265,10 +265,15 @@ def _failed_call_review(outcome: CallOutcome) -> tuple[str, str] | None:
 
 
 def _failure_detail(code: str, exc: BaseException) -> str:
-    """A fixed code and the class name. Exception text can carry request or article content, so
-    it goes to the debug log only."""
-    log.debug("%s: %s: %s", code, type(exc).__name__, exc)
-    return f"{code}: {type(exc).__name__}"
+    """A fixed code, the class name and, for the object store, its error code. Exception text
+    can carry request or article content, so it is not stored here and is logged at debug.
+    """
+    detail = f"{code}: {type(exc).__name__}"
+    if isinstance(exc, ObjectStoreError):
+        detail += f" {exc.code}"
+    log.info("%s", detail)
+    log.debug("%s: %s", detail, exc)
+    return detail
 
 
 def _load(
@@ -559,7 +564,8 @@ def run(
 
 
 def _note(exc: BaseException) -> str:
-    """The class name only, for the same reason as _failure_detail."""
+    """The class name only, for the same reason as _failure_detail. run() re-raises, so the
+    traceback still reaches stderr."""
     log.debug("extract run failed: %s: %s", type(exc).__name__, exc)
     return type(exc).__name__
 

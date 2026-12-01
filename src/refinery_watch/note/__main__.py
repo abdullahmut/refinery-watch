@@ -23,7 +23,10 @@ from refinery_watch.note import job
 from refinery_watch.note.summary import SUMMARY_TIMEOUT_S
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXIT_CODES = {"sent": 0, "already_sent": 0, "already_running": 0, "send_failed": 1}
+# already_running means another run holds the note lock or its job_run row, and nothing was sent.
+# It exits 75, as a busy lock does in infra/ops/job.sh, so a scheduled run never reports success
+# for a note that did not go out.
+EXIT_CODES = {"sent": 0, "already_sent": 0, "already_running": 75, "send_failed": 1}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

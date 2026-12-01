@@ -41,3 +41,6 @@ The two default threshold rows are stored with a known time of 1970-01-01, so th
 as-of time. A calibrated row applies only from the time it was written. In an alert, "times
 normal" is (1 + the day's FRP sum) divided by (1 + the baseline median FRP), which is
 `exp(x - median)` on the stored values. It is left out when the median is under 1 MW.
+
+The event study repeats this score in Python so it can run without a database; record 059 says
+how the two copies are kept equal.

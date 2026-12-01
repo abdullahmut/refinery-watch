@@ -62,14 +62,20 @@ A link is only made from an http or https URL.
 ## Amendment, 2026-12-01: one flare signal line
 
 The note gains a FLARE SIGNAL section after the outage lists and EIA, with one line: the plants
-whose `flare_day` z on the latest scored UTC day clears the signal threshold (record 039), with
-the count from SQL, for example "Flare signal (not an outage), UTC day 30 Nov: 2 plants above
-their own normal: X (approximate footprint), Y." A plant whose footprint is not an OSM outline
-is marked "approximate footprint".
+whose `flare_day` z on the latest complete scored UTC day clears the signal threshold (record
+039), with the count from SQL. For example "Flare signal (not an outage), UTC day 30 Nov: 2
+plants above their own normal: X (approximate footprint), Y.", or with one plant "1 plant above
+its own normal: X." A plant whose footprint is not an OSM outline is marked "approximate
+footprint".
 
+- A day is complete when it has ended and 3 hours of NRT latency have passed:
+  `day <= ((as_of - 3 hours) at UTC)::date - 1`. The live fetch scores the current UTC day as it
+  goes, so at 06:00 Dubai the newest scored day is partial and would read as quiet.
 - It is a signal. It is not in any outage list or total, and it is not in the summary facts, so
   the model never sees it.
-- A scored day with no plant above normal gets a fixed line, "no plants above their own normal".
-  Silence would look the same as a flare fetch that stopped, and the fixed line says the signal
-  ran. When no day has a score yet, there is no section, since there is nothing to report.
+- A complete scored day with no plant above normal gets a fixed line, "no plants above their own
+  normal". Silence would look the same as a flare fetch that stopped, and the fixed line says
+  the signal ran. When no complete day has a score yet, or no signal threshold exists as of the
+  cut-off, there is no section.
 - The line shows the UTC day it is about, so an old day is visible as old.
+- When the section is shown, the footer adds "Flare detections: NASA FIRMS VIIRS."

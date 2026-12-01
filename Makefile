@@ -43,9 +43,10 @@ down:
 	docker info >/dev/null 2>&1 || { echo "down: Docker is not running. Nothing to stop." >&2; exit 1; }
 	$(COMPOSE_LOCAL) down
 
+# Deploy runs on each Droplet, not from the laptop. See "Deploy" in docs/runbook.md.
 deploy:
-	echo "deploy: not built. Operator runs this by hand." >&2
-	exit 1
+	echo "deploy: run on the Droplet: sudo bash /opt/refinery-watch/scripts/deploy.sh IMAGE@sha256:DIGEST" >&2
+	exit 2
 
 # Data Droplet only, from /opt/refinery-watch. The same run as the 03:30 cron line: lock, env
 # file, Healthchecks ping and log in /var/log/refinery-watch/backup.log.

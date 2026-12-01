@@ -418,7 +418,7 @@ def test_an_error_on_the_second_candidate_keeps_the_first_and_the_paid_row(
         calls.append(1)
         if len(calls) == 2:
             c.execute("SELECT 1")
-            raise RuntimeError("write failed")
+            raise RuntimeError("write failed: article text")
         return real(c, cand)
 
     monkeypatch.setattr(pipeline, "write_candidate", failing)
@@ -432,7 +432,7 @@ def test_an_error_on_the_second_candidate_keeps_the_first_and_the_paid_row(
     ).fetchone()
     conn.commit()
     assert row is not None
-    assert row["detail"] == "RuntimeError: write failed"
+    assert row["detail"] == "write_failed: RuntimeError"
     assert [c["unit_code"] for c in row["candidate"]["unwritten"]] == ["VDU", "FCC"]
     assert job.scalar("SELECT count(*) FROM outage_event WHERE refinery_id = 'R9003'") == 1
     assert first not in pending_documents(conn, PROMPT_VERSION, 50)
@@ -468,8 +468,7 @@ def test_a_hash_mismatch_is_a_pipeline_error_with_no_call(conn: Conn) -> None:
     assert job.api.calls == []
     ((reason, detail),) = job.reviews()
     assert reason == "pipeline_error"
-    assert detail is not None
-    assert detail.startswith("HashMismatch")
+    assert detail == "load_failed: HashMismatch"
 
 
 def test_a_missing_object_is_a_pipeline_error_with_no_call(conn: Conn) -> None:
@@ -480,8 +479,7 @@ def test_a_missing_object_is_a_pipeline_error_with_no_call(conn: Conn) -> None:
     assert job.api.calls == []
     ((reason, detail),) = job.reviews()
     assert reason == "pipeline_error"
-    assert detail is not None
-    assert "NoSuchKey" in detail
+    assert detail == "load_failed: ObjectStoreError"
 
 
 def open_review(conn: Conn, doc: int, reason: str, candidate: str) -> int:
@@ -800,12 +798,12 @@ def test_a_second_run_while_one_is_running_is_skipped(
 def test_an_unexpected_error_fails_the_run_and_propagates(conn: Conn) -> None:
     store = FakeStore()
     three_documents(conn, store)
-    api = FakeMessagesAPI(KeyError("unexpected"))
+    api = FakeMessagesAPI(KeyError("article text"))
     with pytest.raises(KeyError):
         run(conn, CappedClient(api, cap_usd=CAP, cap_tz="UTC"), store)
     outcome = last_run(conn)
     assert outcome["status"] == "failed"
-    assert "KeyError" in outcome["error"]
+    assert outcome["error"] == "KeyError"
     count = conn.execute("SELECT count(*) AS n FROM extraction").fetchone()
     conn.commit()
     assert count == {"n": 0}

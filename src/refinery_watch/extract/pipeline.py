@@ -68,6 +68,8 @@ API_NOTE: Final = "api_errors"
 RUN_BUDGET_S: Final = 25 * 60
 BUDGET_NOTE: Final = "run_budget"
 STALE_AFTER: Final = timedelta(minutes=90)
+LOAD_FAILED: Final = "load_failed"
+WRITE_FAILED: Final = "write_failed"
 ExtractionStatus = Literal["ok", "invalid_output", "api_error"]
 
 
@@ -262,6 +264,13 @@ def _failed_call_review(outcome: CallOutcome) -> tuple[str, str] | None:
     return None
 
 
+def _failure_detail(code: str, exc: BaseException) -> str:
+    """A fixed code and the class name. Exception text can carry request or article content, so
+    it goes to the debug log only."""
+    log.debug("%s: %s: %s", code, type(exc).__name__, exc)
+    return f"{code}: {type(exc).__name__}"
+
+
 def _load(
     conn: Conn, store: RawReader, raw_document_id: int, result: DocumentResult
 ) -> DocumentText | None:
@@ -276,7 +285,7 @@ def _load(
             None,
             {"stage": "load"},
             "pipeline_error",
-            f"{type(exc).__name__}: {exc}",
+            _failure_detail(LOAD_FAILED, exc),
         )
         conn.commit()
         return None
@@ -385,7 +394,7 @@ def _pipeline_error(
         extraction_id,
         {"unwritten": [review_candidate(c) for c in unwritten]},
         "pipeline_error",
-        f"{type(exc).__name__}: {exc}",
+        _failure_detail(WRITE_FAILED, exc),
     )
     conn.commit()
 
@@ -550,7 +559,9 @@ def run(
 
 
 def _note(exc: BaseException) -> str:
-    return f"{type(exc).__name__}: {exc}"
+    """The class name only, for the same reason as _failure_detail."""
+    log.debug("extract run failed: %s: %s", type(exc).__name__, exc)
+    return type(exc).__name__
 
 
 def main(argv: Sequence[str] | None = None) -> int:

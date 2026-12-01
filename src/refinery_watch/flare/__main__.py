@@ -53,6 +53,8 @@ RESULTS_FILE_GUARD: Final = "flare-lead-time.md"
 ALERT_INTERVAL_MIN: Final = 30
 CALIBRATE_INTERVAL_MIN: Final = 1
 MAX_FOOTPRINT_REQUESTS: Final = 100
+CIRCLES_JOB: Final = "flare_footprint_circles"
+CIRCLES_INTERVAL_MIN: Final = 0
 MAX_BACKFILL_REQUESTS: Final = 1000
 log = logging.getLogger("refinery_watch.flare")
 
@@ -115,6 +117,7 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     one = sub.add_parser("footprints")
     one.add_argument("--max-requests", type=_count(MAX_FOOTPRINT_REQUESTS), default=100)
+    one.add_argument("--circles", action="store_true", help="write circles only; no Overpass")
     sub.add_parser("fetch")
     back = sub.add_parser("backfill")
     back.add_argument("--from", dest="first", type=_day, required=True)
@@ -166,6 +169,8 @@ class Settings:
 
 def _load_settings(args: argparse.Namespace, inj: Injected) -> Settings:
     command: Command = args.command
+    if command == "footprints" and args.circles:
+        return Settings(locations=footprints.read_locations(refinery_locations_csv_path()))
     if command in ("footprints", "fetch", "backfill"):
         return Settings(
             email=contact_email(),
@@ -260,6 +265,15 @@ def _fetch_command(
 
     job = "flare_backfill" if command == "backfill" else job_name(source_id)
     return _run_job(conn, job, row.fetch_interval_min, body)
+
+
+def _circles_command(conn: Conn, cfg: Settings) -> int:
+    return _run_job(
+        conn,
+        CIRCLES_JOB,
+        CIRCLES_INTERVAL_MIN,
+        lambda run_id: footprints.write_circles(conn, cfg.locations),
+    )
 
 
 def _alert_dry_run(conn: Conn, inj: Injected) -> int:
@@ -375,6 +389,8 @@ def _research_command(args: argparse.Namespace, conn: Conn, inj: Injected) -> in
 
 def _dispatch(args: argparse.Namespace, conn: Conn, inj: Injected, cfg: Settings) -> int:
     command: Command = args.command
+    if command == "footprints" and args.circles:
+        return _circles_command(conn, cfg)
     if command in ("footprints", "fetch", "backfill"):
         return _fetch_command(command, args, conn, inj, cfg)
     if command == "alert":

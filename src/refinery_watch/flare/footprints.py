@@ -21,6 +21,7 @@ from refinery_watch.flare.geometry import (
     BBox,
     Ring,
     haversine_m,
+    radius_bbox,
     ring_within_m,
 )
 from refinery_watch.flare.overpass import (
@@ -357,6 +358,39 @@ def _write_for_known_reply(
     written = write_footprint(conn, location, choice, document_id) is not None
     conn.commit()
     return written
+
+
+def circle(location: Location) -> FootprintChoice:
+    """The point and radius footprint, flagged approximate. Needs no Overpass reply."""
+    box = radius_bbox(location.lat, location.lon, location.radius_m)
+    return FootprintChoice("point_radius", (), (), box)
+
+
+def write_circles(conn: Conn, locations: Sequence[Location]) -> RunOutcome:
+    """A circle for each known plant that has no footprint or only a circle. Never fetches.
+
+    A plant whose current footprint is an OSM outline keeps it.
+    """
+    known_refineries = _known_ids(conn)
+    kinds: dict[str, str] = {
+        r["refinery_id"]: r["kind"]
+        for r in conn.execute(
+            "SELECT refinery_id, kind FROM footprint_current_as_of(clock_timestamp())"
+        ).fetchall()
+    }
+    notes: list[str] = []
+    written = 0
+    for location in sorted(locations, key=lambda loc: loc.refinery_id):
+        if location.refinery_id not in known_refineries:
+            notes.append(f"{location.refinery_id} is not a known refinery")
+            continue
+        if kinds.get(location.refinery_id, "point_radius") != "point_radius":
+            continue
+        if write_footprint(conn, location, circle(location), None) is not None:
+            written += 1
+    conn.commit()
+    status: RunStatus = "failed" if notes else "ok"
+    return RunOutcome(status, len(locations), written, "; ".join(notes) or None)
 
 
 def run_footprints(

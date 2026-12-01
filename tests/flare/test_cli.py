@@ -111,6 +111,89 @@ def test_footprints_runs_end_to_end(
     assert "job=fetch_osm_overpass status=ok rows_in=1 rows_out=1" in capsys.readouterr().out
 
 
+def recording(
+    handler: Callable[[httpx.Request], httpx.Response], hosts: list[str]
+) -> httpx.MockTransport:
+    """Records the host of every request, robots.txt included."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return handler(request)
+
+    return httpx.MockTransport(respond)
+
+
+def test_footprints_circles_writes_approximate_circles_without_a_request(
+    env: pytest.MonkeyPatch,
+    owner: Callable[[str], list[dict[str, object]]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for name in ("CONTACT_EMAIL", "OBJECT_STORE_ENDPOINT", "FIRMS_MAP_KEY"):
+        env.delenv(name)
+    hosts: list[str] = []
+    code = cli.main(
+        ["footprints", "--circles"],
+        transport=recording(lambda r: httpx.Response(500), hosts),
+        resolve=public,
+        now=clock,
+    )
+    assert code == 0
+    assert hosts == []
+    assert owner(
+        "SELECT refinery_id, kind, approximate, radius_m, raw_document_id FROM plant_footprint"
+    ) == [
+        {
+            "refinery_id": "R9001",
+            "kind": "point_radius",
+            "approximate": True,
+            "radius_m": 2500,
+            "raw_document_id": None,
+        }
+    ]
+    assert runs(owner) == [
+        {
+            "job": "flare_footprint_circles",
+            "status": "ok",
+            "rows_in": 1,
+            "rows_out": 1,
+            "error": None,
+        }
+    ]
+    assert cli.main(["footprints", "--circles"], now=clock) == 0
+    assert owner("SELECT count(*) AS n FROM plant_footprint") == [{"n": 1}]
+    assert "job=flare_footprint_circles status=ok" in capsys.readouterr().out
+
+
+def test_footprints_circles_keeps_an_osm_outline(
+    env: pytest.MonkeyPatch,
+    seeded_schema: str,
+    pg_server: str,
+    owner: Callable[[str], list[dict[str, object]]],
+) -> None:
+    seed(seeded_schema, pg_server, seed_plant)
+    assert cli.main(["footprints", "--circles"], now=clock) == 0
+    assert owner("SELECT kind FROM plant_footprint") == [{"kind": "osm_polygon"}]
+
+
+def test_the_live_fetch_asks_firms_only_and_never_overpass(
+    env: pytest.MonkeyPatch, seeded_schema: str, pg_server: str
+) -> None:
+    seed(seeded_schema, pg_server, seed_plant)
+    hosts: list[str] = []
+    code = cli.main(
+        ["fetch"],
+        transport=recording(firms_handler(), hosts),
+        resolve=public,
+        store=FakeStore(),
+        now=clock,
+    )
+    assert code == 0
+    assert hosts
+    assert set(hosts) == {"firms.modaps.eosdis.nasa.gov"}
+
+
 def test_footprints_max_requests_is_checked(env: pytest.MonkeyPatch) -> None:
     assert cli.main(["footprints", "--max-requests", "0"]) == 2
     assert cli.main(["footprints", "--max-requests", "101"]) == 2

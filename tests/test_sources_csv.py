@@ -2,7 +2,7 @@ import hashlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES_CSV_SHA256 = "4c78192a6c85a9867d2082e9a5876b9f3a203d5e0006ccf738fc143e6afc9ea0"
+SOURCES_CSV_SHA256 = "6e29e6d3b122cdc88c7c2fd7e8853d44e5122a68925a1babedf72e99fcfda383"
 
 
 def test_sources_csv_matches_pinned_hash() -> None:

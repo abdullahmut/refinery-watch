@@ -58,6 +58,7 @@ def test_store_document_refuses_naive_time_before_touching_anything() -> None:
         "api_key_required",
         "allowed_for_reference_use_ai_training_disallowed",
         "allowed_except_cms_paths",
+        "allowed_crawl_delay_1s",
     ],
 )
 def test_clear_statuses_pass(status: str) -> None:

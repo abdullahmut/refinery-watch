@@ -169,6 +169,7 @@ CLEAR_STATUSES: Final = frozenset(
         "api_key_required",
         "allowed_for_reference_use_ai_training_disallowed",
         "allowed_except_cms_paths",
+        "allowed_crawl_delay_1s",
     }
 )
 

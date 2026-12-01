@@ -205,6 +205,11 @@ def test_real_hp_rows_are_cleared(db: Conn, source_id: str) -> None:
     assert row.robots_status == "allowed_for_reference_use_ai_training_disallowed"
 
 
+def test_real_firms_row_is_cleared(db: Conn) -> None:
+    insert_real_row(db, "nasa_firms")
+    assert source_row(db, "real_nasa_firms").robots_status == "allowed_crawl_delay_1s"
+
+
 @pytest.mark.parametrize("source_id", ["hp_news", "hp_refining"])
 def test_withdrawn_hp_row_is_refused(db: Conn, source_id: str) -> None:
     insert_real_row(db, source_id)

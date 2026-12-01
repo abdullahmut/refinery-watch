@@ -119,6 +119,27 @@ def test_a_summary_that_breaks_a_rule_is_refused(one: str, two: str) -> None:
     assert check(summary(one, two), facts(figures())) is None
 
 
+def test_largest_open_takes_restarting_chains_by_kbd() -> None:
+    ongoing = [outage(chain_id=1, unit="CDU", kbd=Decimal("40")), outage(chain_id=2, kbd=None)]
+    restarting = [
+        outage(chain_id=3, unit="FCC", kbd=Decimal("90")),
+        outage(chain_id=4, unit="VDU", kbd=Decimal("20")),
+    ]
+    data = facts(figures(ongoing=ongoing, restarting=restarting))
+    assert [(r["unit"], r["kbd"]) for r in data["largest_open"]] == [
+        ("FCC", "90"),
+        ("CDU", "40"),
+        ("VDU", "20"),
+    ]
+
+
+def test_largest_open_puts_capacity_not_stated_last() -> None:
+    ongoing = [outage(chain_id=1, unit="CDU", kbd=None)]
+    restarting = [outage(chain_id=3, unit="FCC", kbd=Decimal("5"))]
+    data = facts(figures(ongoing=ongoing, restarting=restarting))
+    assert [r["unit"] for r in data["largest_open"]] == ["FCC", "CDU"]
+
+
 def test_the_summary_facts_hold_no_article_text() -> None:
     data = facts(figures(new=[outage(cause="fire said the spokesman")]))
     assert "spokesman" not in str(data)

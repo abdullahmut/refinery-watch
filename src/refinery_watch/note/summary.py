@@ -56,6 +56,13 @@ def _line(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _largest_open(figures: Figures) -> list[dict[str, Any]]:
+    """Open outages from ongoing and restarting, by kb/d with not stated last, top 3."""
+    rows = [*figures.ongoing, *figures.restarting]
+    rows.sort(key=lambda r: (r["kbd"] is None, -r["kbd"] if r["kbd"] is not None else 0))
+    return rows[:3]
+
+
 def facts(figures: Figures) -> dict[str, Any]:
     """Only SQL columns and reference names, as strings. No cause, label or evidence text."""
     t = figures.totals
@@ -67,7 +74,7 @@ def facts(figures: Figures) -> dict[str, Any]:
         "new_kbd": number(t["new_kbd"]),
         "restarts": number(t["restarted_count"]),
         "largest_new": [_line(r) for r in figures.new[:3]],
-        "largest_open": [_line(r) for r in figures.ongoing[:3]],
+        "largest_open": [_line(r) for r in _largest_open(figures)],
         "restarted": [_line(r) for r in figures.restarted[:3]],
     }
     for row in figures.eia:

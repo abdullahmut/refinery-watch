@@ -1,0 +1,8 @@
+# The build reads only pyproject.toml, uv.lock, src/ and two files in data/.
+*
+!pyproject.toml
+!uv.lock
+!src/
+!data/sources.csv
+!data/unit_product_map.csv
+**/__pycache__

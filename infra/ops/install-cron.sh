@@ -23,7 +23,7 @@ if [ "$offset" != "+0000" ]; then
   exit 3
 fi
 
-install -d -m 0755 -o deploy -g deploy /var/log/refinery-watch
+install -d -m 0750 -o deploy -g deploy /var/log/refinery-watch
 install -m 0644 -o root -g root "$repo/infra/ops/logrotate.conf" /etc/logrotate.d/refinery-watch
 install -m 0644 -o root -g root "$repo/infra/cron/$role.cron" /etc/cron.d/refinery-watch
 echo "install-cron: $role schedule installed as /etc/cron.d/refinery-watch"

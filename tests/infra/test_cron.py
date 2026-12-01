@@ -38,6 +38,8 @@ class Line:
     job: str
     lock: str
     hc: str
+    wait: int
+    timeout: int
     command: tuple[str, ...]
 
 
@@ -90,6 +92,8 @@ def lines(role: str) -> list[Line]:
                 args[-1],
                 opts["--lock"],
                 opts["--hc"],
+                int(opts["--wait"]),
+                int(opts["--timeout"]),
                 tuple(words[words.index("--") + 1 :]),
             )
         )
@@ -226,3 +230,48 @@ def test_install_script_refuses_an_unknown_role() -> None:
     )
     assert result.returncode == 2
     assert "usage: install-cron.sh ingest|app|data" in result.stderr
+
+
+KILL_AFTER_S: Final = 60
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_every_line_has_a_wait_and_a_time_limit(role: str) -> None:
+    for line in lines(role):
+        assert line.wait > 0, line.job
+        assert line.timeout > 0, line.job
+
+
+def test_the_note_ends_before_its_next_retry() -> None:
+    for line in lines("app"):
+        if line.job == "note":
+            assert line.timeout + KILL_AFTER_S < 20 * 60
+            assert line.wait <= 20 * 60
+
+
+@pytest.mark.parametrize("role", ["ingest", "app"])
+def test_a_lock_wait_never_pushes_a_start_into_the_next_hour(role: str) -> None:
+    for line in lines(role):
+        if line.job == "note":
+            continue
+        for minute in line.minutes:
+            assert minute * 60 + line.wait < 3600, line.job
+
+
+def test_the_backup_finishes_long_before_the_next_day() -> None:
+    backup = lines("data")[0]
+    assert backup.wait + backup.timeout + KILL_AFTER_S < 4 * 3600
+
+
+def test_job_sh_wraps_the_command_in_timeout_with_kill_after() -> None:
+    text = (OPS / "job.sh").read_text(encoding="utf-8")
+    assert 'run=(timeout --kill-after=60 "$limit" "$@")' in text
+
+
+def test_logs_are_not_world_readable() -> None:
+    job = (OPS / "job.sh").read_text(encoding="utf-8").splitlines()
+    assert job[job.index("set -euo pipefail") + 1] == "umask 027"
+    install = (OPS / "install-cron.sh").read_text(encoding="utf-8")
+    assert "install -d -m 0750 -o deploy -g deploy /var/log/refinery-watch" in install
+    rotate = (OPS / "logrotate.conf").read_text(encoding="utf-8")
+    assert "create 0640 deploy deploy" in rotate

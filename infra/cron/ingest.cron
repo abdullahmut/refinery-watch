@@ -1,15 +1,16 @@
 # Ingest Droplet. Installed as /etc/cron.d/refinery-watch by infra/ops/install-cron.sh.
 # Times are UTC; the host clock must be UTC (record 030). The four fetches and the flare fetch
 # share one lock, 192 MB each, and never start in hour 01 (record 031). A source skips a run that
-# falls inside its own fetch interval, so hourly slots are safe.
+# falls inside its own fetch interval, so hourly slots are safe. Each line waits for the lock only
+# until minute 59 of its hour, so a 00:xx line cannot start in hour 01, and runs at most 25 min.
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MAILTO=""
 OPS=/opt/refinery-watch/infra/ops
 
-5 0,2-23 * * * deploy $OPS/job.sh --lock ingest --hc FETCH fetch_hp_news -- $OPS/in-image.sh 192m python -m refinery_watch.sources hp_news
-15 0,2-23 * * * deploy $OPS/job.sh --lock ingest --hc FETCH fetch_hp_refining -- $OPS/in-image.sh 192m python -m refinery_watch.sources hp_refining
-25 0,2-23 * * * deploy $OPS/job.sh --lock ingest --hc FETCH fetch_gdelt_doc -- $OPS/in-image.sh 192m python -m refinery_watch.sources gdelt_doc
-35 0,2-23 * * * deploy $OPS/job.sh --lock ingest --hc FETCH fetch_eia_wpsr -- $OPS/in-image.sh 192m python -m refinery_watch.sources eia_wpsr
+5 0,2-23 * * * deploy $OPS/job.sh --lock ingest --hc FETCH --wait 3240 --timeout 1500 fetch_hp_news -- $OPS/in-image.sh 192m python -m refinery_watch.sources hp_news
+15 0,2-23 * * * deploy $OPS/job.sh --lock ingest --hc FETCH --wait 2640 --timeout 1500 fetch_hp_refining -- $OPS/in-image.sh 192m python -m refinery_watch.sources hp_refining
+25 0,2-23 * * * deploy $OPS/job.sh --lock ingest --hc FETCH --wait 2040 --timeout 1500 fetch_gdelt_doc -- $OPS/in-image.sh 192m python -m refinery_watch.sources gdelt_doc
+35 0,2-23 * * * deploy $OPS/job.sh --lock ingest --hc FETCH --wait 1440 --timeout 1500 fetch_eia_wpsr -- $OPS/in-image.sh 192m python -m refinery_watch.sources eia_wpsr
 # Flare: fetch FIRMS and score the touched plant-days, every 3 hours.
-40 0,3,6,9,12,15,18,21 * * * deploy $OPS/job.sh --lock ingest --hc FLARE flare_fetch -- $OPS/in-image.sh 192m python -m refinery_watch.flare fetch
+40 0,3,6,9,12,15,18,21 * * * deploy $OPS/job.sh --lock ingest --hc FLARE --wait 1140 --timeout 1500 flare_fetch -- $OPS/in-image.sh 192m python -m refinery_watch.flare fetch

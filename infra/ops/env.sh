@@ -1,24 +1,30 @@
 # Sourced by the job scripts. load_env FILE exports each KEY=value line of FILE without running
 # it as shell. Quoted values lose their quotes; in an unquoted value " #" starts a comment.
-# Values are never printed. RW_ENV_KEYS lists the keys that were set, in file order.
+# Values never contain $ or \ and there are no spaces around =. Values are never printed: a
+# dropped key is named, a malformed line is given by number. RW_ENV_KEYS lists the keys that
+# were set, in file order.
 
-RW_PROTECTED='^(PATH|BASH_ENV|ENV|HOME|SHELL|IFS|PS4|CDPATH|SHELLOPTS|BASHOPTS|LD_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|RW_[A-Z0-9_]*)$'
+# Keys that change how the shell, the wrappers, curl or docker behave are never taken from the file.
+RW_PROTECTED='^(PATH|BASH_ENV|ENV|HOME|SHELL|IFS|PS4|CDPATH|SHELLOPTS|BASHOPTS|BASH_[A-Z0-9_]*|POSIXLY_CORRECT|TZ|TMPDIR|LD_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|RW_[A-Z0-9_]*|[A-Z0-9_]*_PROXY|CURL_[A-Z0-9_]*|SSL_CERT_[A-Z0-9_]*|DOCKER_[A-Z0-9_]*|BACKUP_STAMP)$'
 
 load_env() {
-  local file="$1" line key value
+  local file="$1" line key value n=0
   RW_ENV_KEYS=""
   if [ ! -f "$file" ]; then
     echo "env file not found: $file" >&2
     return 2
   fi
   while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
     while [[ "$line" == *$'\r' ]]; do line="${line%$'\r'}"; done
     case "$line" in '' | '#'*) continue ;; esac
     line="${line#export }"
-    [[ "$line" == *=* ]] || continue
     key="${line%%=*}"
+    if [[ "$line" != *=* ]] || ! [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+      echo "env: line $n of $file is not KEY=value, skipped" >&2
+      continue
+    fi
     value="${line#*=}"
-    [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || continue
     if [[ "$key" =~ $RW_PROTECTED ]]; then
       echo "env: $key in $file is ignored" >&2
       continue
@@ -30,6 +36,9 @@ load_env() {
     else
       value="${value%%[[:space:]]#*}"
       value="${value%"${value##*[![:space:]]}"}"
+    fi
+    if [[ "$value" == *'$'* || "$value" == *'\'* ]]; then
+      echo "env: $key in $file holds \$ or \\; it is kept as written, check it" >&2
     fi
     export "$key=$value"
     case " $RW_ENV_KEYS " in

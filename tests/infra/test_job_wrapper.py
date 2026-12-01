@@ -27,6 +27,11 @@ FLOCK_FREE: Final = "#!/usr/bin/env bash\nexit 0\n"
 FLOCK_BUSY: Final = "#!/usr/bin/env bash\nexit 1\n"
 DOCKER_STUB: Final = """#!/usr/bin/env bash
 printf 'docker %s\\n' "$*" >> "$STUB_DIR/calls.log"
+if [ "$1" = run ] && [ -n "${STUB_DOCKER_SLEEP:-}" ]; then
+  trap 'exit 143' TERM
+  sleep "$STUB_DOCKER_SLEEP" &
+  wait
+fi
 """
 
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash not found")
@@ -235,6 +240,7 @@ def run_in_image(tmp_path: Path, image: str, *args: str) -> subprocess.Completed
     env["RW_IMAGE_FILE"] = image_file.as_posix()
     env["RW_ENV_KEYS"] = "EIA_API_KEY HC_URL_DEMO NOTE_FROM"
     env["EIA_API_KEY"] = SECRET
+    env["RW_JOB"] = "demo"
     assert BASH is not None
     prefix = 'PATH="$(cygpath -u "$STUB_BIN" 2>/dev/null || printf %s "$STUB_BIN"):$PATH"'
     quoted = " ".join(f"'{a}'" for a in args)
@@ -251,13 +257,14 @@ def run_in_image(tmp_path: Path, image: str, *args: str) -> subprocess.Completed
 def test_in_image_passes_keys_by_name_with_a_memory_limit(tmp_path: Path) -> None:
     result = run_in_image(tmp_path, DIGEST, "192m", "python", "-m", "refinery_watch.note", "send")
     assert result.returncode == 0, result.stderr
-    call = read(tmp_path / "calls.log").strip()
-    assert call == (
-        "docker run --rm --memory 192m --memory-swap 192m"
+    calls = read(tmp_path / "calls.log").splitlines()
+    assert calls == [
+        "docker rm -f refinery-watch-demo",
+        "docker run --rm --name refinery-watch-demo --memory 192m --memory-swap 192m"
         " --security-opt no-new-privileges:true -e EIA_API_KEY -e NOTE_FROM "
-        f"{DIGEST} python -m refinery_watch.note send"
-    )
-    assert SECRET not in call
+        f"{DIGEST} python -m refinery_watch.note send",
+    ]
+    assert SECRET not in "\n".join(calls)
 
 
 @pytest.mark.parametrize("image", ["ghcr.io/owner/refinery-watch:v1.0.0", "", "a b@sha256:00"])
@@ -266,3 +273,82 @@ def test_in_image_refuses_an_image_not_pinned_by_digest(tmp_path: Path, image: s
     assert result.returncode == 2
     assert "pinned by digest" in result.stderr
     assert read(tmp_path / "calls.log") == ""
+
+
+TIMEOUT: Final = shutil.which("timeout")
+
+
+@pytest.mark.skipif(TIMEOUT is None, reason="timeout not found")
+def test_a_job_over_its_time_limit_is_stopped_and_pings_fail(tmp_path: Path) -> None:
+    env = setup(tmp_path, HC_URL_DEMO=HC_URL)
+    started = time.monotonic()
+    result = run(env, "--timeout", "1", "demo", "--", "sleep", "20")
+    assert time.monotonic() - started < 15
+    assert result.returncode == 124
+    log = read(tmp_path / "log" / "demo.log")
+    assert "end: exit=124" in log
+    assert "stopped: over the 1s limit" in log
+    assert "--data-raw job=demo exit=124" in read(tmp_path / "calls.log")
+
+
+@pytest.mark.skipif(TIMEOUT is None, reason="timeout not found")
+def test_the_time_limit_also_stops_the_container(tmp_path: Path) -> None:
+    env = setup(tmp_path)
+    image_file = tmp_path / "image"
+    image_file.write_text(DIGEST + "\n", encoding="utf-8")
+    env["RW_IMAGE_FILE"] = image_file.as_posix()
+    env["STUB_DOCKER_SLEEP"] = "20"
+    script = IN_IMAGE.as_posix()
+    result = run(env, "--timeout", "1", "demo", "--", "bash", script, "192m", "python")
+    assert result.returncode == 124
+    assert "docker stop -t 30 refinery-watch-demo" in read(tmp_path / "calls.log")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file modes need a POSIX file system")
+def test_the_job_log_is_not_world_readable(tmp_path: Path) -> None:
+    env = setup(tmp_path)
+    assert run(env, "demo", "--", "true").returncode == 0
+    assert (tmp_path / "log" / "demo.log").stat().st_mode & 0o007 == 0
+
+
+DROPPED: Final = {
+    "TZ": "Asia/Dubai",
+    "HTTPS_PROXY": "http://proxy.example.test:3128",
+    "CURL_HOME": "/srv/curl-home",
+    "DOCKER_HOST": "tcp://other.example.test:2375",
+    "BACKUP_STAMP": "20260101T000000Z",
+    "BASH_FUNC_X": "y",
+    "POSIXLY_CORRECT": "1",
+    "TMPDIR": "/srv/elsewhere",
+    "SSL_CERT_FILE": "/srv/ca.pem",
+    "RW_LOCK_DIR": "/nowhere",
+}
+
+
+def test_env_file_keys_that_steer_the_tools_are_dropped_by_name(tmp_path: Path) -> None:
+    env = setup(tmp_path, **DROPPED)
+    script = 'echo "proxy=${HTTPS_PROXY:-unset} keys=$RW_ENV_KEYS"'
+    result = run(env, "demo", "--", "bash", "-c", script)
+    assert result.returncode == 0
+    log = read(tmp_path / "log" / "demo.log")
+    for name in DROPPED:
+        assert f"env: {name} in " in log
+    assert "proxy=unset keys=EIA_API_KEY\n" in log
+    for value in DROPPED.values():
+        if len(value) > 3:
+            assert value not in log
+
+
+def test_malformed_lines_are_given_by_number_without_the_value(tmp_path: Path) -> None:
+    env = setup(tmp_path)
+    with Path(env["RW_ENV_FILE"]).open("a", encoding="utf-8", newline="\n") as f:
+        f.write(f"lower_key={SECRET}\n{SECRET}\nGOOD = {SECRET}\nDOLLAR=a$b{SECRET}\n")
+    result = run(env, "demo", "--", "true")
+    assert result.returncode == 0
+    log = read(tmp_path / "log" / "demo.log")
+    assert "env: line 2 of" in log
+    assert "env: line 3 of" in log
+    assert "env: line 4 of" in log
+    assert "env: DOLLAR in" in log
+    assert "holds $ or \\" in log
+    assert SECRET not in log

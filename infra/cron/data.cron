@@ -6,4 +6,4 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MAILTO=""
 OPS=/opt/refinery-watch/infra/ops
 
-30 3 * * * deploy $OPS/job.sh --lock backup --hc BACKUP backup -- $OPS/backup.sh
+30 3 * * * deploy $OPS/job.sh --lock backup --hc BACKUP --wait 1800 --timeout 1800 backup -- $OPS/backup.sh

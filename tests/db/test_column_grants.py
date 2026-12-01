@@ -11,7 +11,7 @@ from refinery_watch.db.connect import Conn
 pytestmark = pytest.mark.integration
 
 UPDATABLE = {
-    "note": {"status", "sent_at", "provider_message_id"},
+    "note": {"status", "sent_at", "provider_message_id", "send_detail"},
     "job_run": {"finished_at", "status", "rows_in", "rows_out", "error"},
     "review_item": {"resolved_at", "resolution", "outage_event_id"},
 }

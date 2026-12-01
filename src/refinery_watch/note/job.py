@@ -3,7 +3,7 @@
 import json
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -20,15 +20,28 @@ JOB: Final = "note"
 log = logging.getLogger("refinery_watch.note")
 
 INSERT_SQL: Final = """
-INSERT INTO note (note_date, as_of, job_run_id, status, figures, body_text, body_html,
+INSERT INTO note (note_date, as_of, job_run_id, status, figures, subject, body_text, body_html,
                   summary, summary_model, summary_called_at, summary_tokens_in,
                   summary_tokens_out, summary_cost_usd)
-VALUES (%(note_date)s, %(as_of)s, %(job_run_id)s, 'built', %(figures)s, %(body_text)s,
-        %(body_html)s, %(summary)s, %(summary_model)s,
+VALUES (%(note_date)s, %(as_of)s, %(job_run_id)s, 'built', %(figures)s, %(subject)s,
+        %(body_text)s, %(body_html)s, %(summary)s, %(summary_model)s,
         CASE WHEN %(summary_model)s::text IS NULL THEN NULL ELSE clock_timestamp() END,
         %(tokens_in)s, %(tokens_out)s, %(cost_usd)s)
 RETURNING id
 """
+
+# The newest stored note for the date that was never marked sent, from a run that failed or was
+# killed after the row was written.
+UNSENT_SQL: Final = """
+SELECT id, note_date, subject, body_html, body_text FROM note
+WHERE note_date = %(note_date)s AND status IN ('built', 'send_failed') AND subject IS NOT NULL
+ORDER BY id DESC LIMIT 1
+"""
+# A note run is killed after 15 minutes plus 1 (infra/cron/app.cron), so its job_run row is stale
+# after 17 and the 02:20 retry can start.
+STALE_AFTER: Final = timedelta(minutes=17)
+# Resend's answer when the key was already used with another payload: an email went out under it.
+KEY_ALREADY_USED: Final = "409 invalid_idempotent_request"
 
 Result = Literal["sent", "already_sent", "already_running", "send_failed"]
 NOTE_LOCK_KEY: Final = 7746101
@@ -41,6 +54,20 @@ class Built:
     html: str
     text: str
     note_date: date
+
+    def outgoing(self) -> "Outgoing":
+        return Outgoing(self.note_id, self.note_date, self.note.subject, self.html, self.text)
+
+
+@dataclass(frozen=True, slots=True)
+class Outgoing:
+    """Exactly what is mailed for one stored note row."""
+
+    note_id: int
+    note_date: date
+    subject: str
+    html: str
+    text: str
 
 
 def _jsonable(value: object) -> object:
@@ -91,6 +118,7 @@ def _insert(
             "as_of": figures.window.as_of,
             "job_run_id": job_run_id,
             "figures": figures_json(figures),
+            "subject": note.subject,
             "body_text": text,
             "body_html": html,
             "summary": summary,
@@ -143,29 +171,45 @@ def idempotency_key(note_date: date) -> str:
     return f"refinery-watch-note-{note_date.isoformat()}"
 
 
-def send_note(conn: Conn, built: Built, mailer: Mailer, sender: str, to: tuple[str, ...]) -> bool:
-    email = Email(
-        sender=sender, to=to, subject=built.note.subject, html=built.html, text=built.text
-    )
-    result = mailer.send(email, idempotency_key(built.note_date))
+def send_note(conn: Conn, out: Outgoing, mailer: Mailer, sender: str, to: tuple[str, ...]) -> bool:
+    email = Email(sender=sender, to=to, subject=out.subject, html=out.html, text=out.text)
+    result = mailer.send(email, idempotency_key(out.note_date))
+    detail = None
     if result.ok:
         conn.execute(
             "UPDATE note SET status = 'sent', sent_at = clock_timestamp(),"
             " provider_message_id = %s WHERE id = %s",
-            (result.message_id, built.note_id),
+            (result.message_id, out.note_id),
+        )
+    elif result.error == KEY_ALREADY_USED:
+        detail = "idempotent_conflict"
+        conn.execute(
+            "UPDATE note SET status = 'sent', sent_at = clock_timestamp(),"
+            " send_detail = %s WHERE id = %s",
+            (detail, out.note_id),
         )
     else:
-        conn.execute("UPDATE note SET status = 'send_failed' WHERE id = %s", (built.note_id,))
+        conn.execute("UPDATE note SET status = 'send_failed' WHERE id = %s", (out.note_id,))
     conn.commit()
     log.info(
-        "note id=%d send ok=%s status=%s error=%s attempts=%d",
-        built.note_id,
+        "note id=%d send ok=%s status=%s error=%s attempts=%d detail=%s",
+        out.note_id,
         result.ok,
         result.status,
         result.error or "-",
         result.attempts,
+        detail or "-",
     )
-    return result.ok
+    return result.ok or detail is not None
+
+
+def unsent_today(conn: Conn, note_date: date) -> Outgoing | None:
+    row = conn.execute(UNSENT_SQL, {"note_date": note_date}).fetchone()
+    if row is None:
+        return None
+    return Outgoing(
+        int(row["id"]), row["note_date"], row["subject"], row["body_html"], row["body_text"]
+    )
 
 
 def run(
@@ -206,14 +250,21 @@ def _locked_run(
         conn.commit()
         log.info("note for %s already sent", win.note_date.isoformat())
         return "already_sent"
+    stored = unsent_today(conn, win.note_date)
     conn.commit()
-    run_id = start_run(conn, JOB, interval_min=0)
+    run_id = start_run(conn, JOB, interval_min=0, stale_after=STALE_AFTER)
     if run_id is None:
         return "already_running"
     try:
-        figures = load_figures(conn, win)
-        built = build_note(conn, figures, client, run_id)
-        ok = send_note(conn, built, mailer, sender, to)
+        if stored is not None:
+            # Same subject, html and text under the same key: the provider drops it if the
+            # first attempt did go out.
+            log.info("note id=%d resending the stored note", stored.note_id)
+            out = stored
+        else:
+            figures = load_figures(conn, win)
+            out = build_note(conn, figures, client, run_id).outgoing()
+        ok = send_note(conn, out, mailer, sender, to)
     except Exception as exc:
         conn.rollback()
         finish_run(conn, run_id, RunOutcome("failed", 0, 0, type(exc).__name__))

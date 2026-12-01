@@ -30,6 +30,12 @@ def current(url: str, schema: str) -> str | None:
         return None if row is None else str(row["version_num"])
 
 
+def test_migrations_form_one_chain() -> None:
+    scripts = ScriptDirectory.from_config(migrate.alembic_config("postgresql://unused/db"))
+    assert scripts.get_heads() == ["0013"]
+    assert len(scripts.get_bases()) == 1
+
+
 def test_upgrade_reaches_head_and_is_repeatable(pg_server: str, fresh_schema: str) -> None:
     assert current(pg_server, fresh_schema) == head()
     migrate.upgrade(pg_server, app_role="refinery_test_app", schema=fresh_schema)

@@ -1,5 +1,6 @@
 """Two fakes: a MockTransport handler that plays Resend, and a Mailer that records sends."""
 
+import hashlib
 from collections.abc import Callable, Sequence
 
 import httpx
@@ -30,16 +31,33 @@ class FakeResend:
         return httpx.MockTransport(self)
 
 
+CONFLICT = SendResult(False, None, 409, "409 invalid_idempotent_request", 1)
+
+
+def payload_hash(email: Email) -> str:
+    parts = (email.sender, ",".join(email.to), email.subject, email.html, email.text)
+    return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()
+
+
 class FakeMailer:
-    """Records each send. `results` are used in order; the last one repeats."""
+    """Records each send. `results` are used in order; the last one repeats.
+
+    Like Resend, a key that was already used with another payload gets a 409 and sends nothing.
+    A key is taken when the send is recorded, before `on_send` runs, so `on_send` raising plays a
+    send that went out but whose reply was lost.
+    """
 
     def __init__(self, results: Sequence[SendResult] | None = None) -> None:
         self.results = list(results or [])
         self.sent: list[tuple[Email, str]] = []
         self.on_send: Callable[[Email, str], None] | None = None
+        self.keys: dict[str, str] = {}
 
     def send(self, email: Email, idempotency_key: str) -> SendResult:
         self.sent.append((email, idempotency_key))
+        digest = payload_hash(email)
+        if self.keys.setdefault(idempotency_key, digest) != digest:
+            return CONFLICT
         if self.on_send is not None:
             self.on_send(email, idempotency_key)
         if not self.results:

@@ -11,7 +11,7 @@ from psycopg.types.json import Jsonb
 from tests.db.flare_helpers import add_day, add_footprint
 from tests.db.helpers import add_document, insert_raw_outage, open_in_schema, unit_id
 from tests.llm.fake_api import FakeMessagesAPI, response
-from tests.mail.fake_resend import FakeMailer
+from tests.mail.fake_resend import CONFLICT, FakeMailer, payload_hash
 
 from refinery_watch.db.connect import Conn
 from refinery_watch.db.events import database_now
@@ -259,11 +259,59 @@ def test_a_retry_after_a_lost_reply_reuses_the_date_key(owner: Conn, app: Conn) 
     with pytest.raises(httpx.ReadTimeout):
         job.run(app, None, mailer, SENDER, TO)
     assert job.run(app, None, mailer, SENDER, TO) == "sent"
-    first, second = (key for _, key in mailer.sent)
+    (first_email, first), (second_email, second) = mailer.sent
     note_date = window(app, as_of_now(app)).note_date
     app.commit()
     assert first == second == job.idempotency_key(note_date)
     assert first == f"refinery-watch-note-{note_date.isoformat()}"
+    assert payload_hash(first_email) == payload_hash(second_email)
+    rows = app.execute(
+        "SELECT status, send_detail, subject FROM note WHERE note_date = %s", (note_date,)
+    ).fetchall()
+    app.commit()
+    assert [(r["status"], r["send_detail"]) for r in rows] == [("sent", None)]
+    assert rows[0]["subject"] == first_email.subject
+
+
+def test_a_rebuilt_note_under_a_used_key_is_refused_by_the_fake(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    mailer = FakeMailer()
+    first = job.run(app, None, mailer, SENDER, TO)
+    email, key = mailer.sent[0]
+    changed = Email(email.sender, email.to, email.subject, email.html + " ", email.text)
+    assert first == "sent"
+    assert mailer.send(changed, key) == CONFLICT
+
+
+def test_a_409_on_the_date_key_is_recorded_as_sent_with_a_detail(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    mailer = FakeMailer([SendResult(False, None, None, "ReadTimeout", 3)])
+    assert job.run(app, None, mailer, SENDER, TO) == "send_failed"
+    mailer.results = []
+    assert job.run(app, None, mailer, SENDER, ("other@example.test",)) == "sent"
+    assert mailer.sent[-1][0].to == ("other@example.test",)
+    row = note_row(app)
+    detail = app.execute("SELECT send_detail FROM note ORDER BY id DESC LIMIT 1").fetchone()
+    app.commit()
+    assert row["status"] == "sent"
+    assert row["provider_message_id"] is None
+    assert detail == {"send_detail": "idempotent_conflict"}
+    assert job.run(app, None, FakeMailer(), SENDER, TO) == "already_sent"
+
+
+@pytest.mark.parametrize(("minutes_ago", "result"), [(20, "sent"), (10, "already_running")])
+def test_a_note_run_killed_by_its_time_limit_is_swept_after_17_minutes(
+    owner: Conn, app: Conn, minutes_ago: int, result: str
+) -> None:
+    seed(owner)
+    owner.execute(
+        "INSERT INTO job_run (job, started_at) VALUES ('note', clock_timestamp() - %s)",
+        (timedelta(minutes=minutes_ago),),
+    )
+    owner.commit()
+    mailer = FakeMailer()
+    assert job.run(app, None, mailer, SENDER, TO) == result
+    assert len(mailer.sent) == (1 if result == "sent" else 0)
 
 
 def test_a_retry_after_a_timed_out_send_reuses_the_date_key(owner: Conn, app: Conn) -> None:

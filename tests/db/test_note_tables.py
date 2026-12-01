@@ -92,6 +92,17 @@ def test_second_sent_note_for_a_date_is_refused(db: Conn) -> None:
     add_note(db, status="sent", sent_at=ts(11), note_date="2025-11-11")
 
 
+def test_send_detail_only_on_a_sent_note_and_subject_never_empty(db: Conn) -> None:
+    add_note(db, status="sent", sent_at=ts(10), send_detail="idempotent_conflict")
+    with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
+        add_note(db, status="send_failed", send_detail="idempotent_conflict")
+    with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
+        add_note(db, status="sent", sent_at=ts(11), note_date="2025-11-11", send_detail="other")
+    with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
+        add_note(db, subject="")
+    add_note(db, subject="Refinery outages")
+
+
 def test_sent_needs_sent_at_and_back(db: Conn) -> None:
     with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
         add_note(db, status="sent")
@@ -182,6 +193,6 @@ def test_app_role_can_call_the_spend_function(db: Conn, app_db: Conn) -> None:
     assert row == {"p": False}
 
 
-def test_head_revision_is_0012(db: Conn, session_schema: str) -> None:
+def test_head_revision_is_0013(db: Conn, session_schema: str) -> None:
     row = db.execute(f"SELECT version_num FROM {session_schema}.alembic_version").fetchone()
-    assert row == {"version_num": "0012"}
+    assert row == {"version_num": "0013"}

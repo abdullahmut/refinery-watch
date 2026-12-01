@@ -22,6 +22,7 @@ FOOTER: Final = (
     "Regulator-only reports are not counted as offline.",
     "Capacity is unit throughput in kb/d, or plant nameplate where marked.",
 )
+FLARE_CREDIT: Final = "Flare detections: NASA FIRMS VIIRS."
 MODEL_LINE: Final = "The two opening sentences are written by a model from those numbers."
 STYLE_BODY: Final = "font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111;"
 STYLE_H: Final = "font-size:13px;letter-spacing:1px;margin:18px 0 6px;color:#333;"
@@ -174,8 +175,8 @@ def flare_line(rows: list[dict[str, Any]]) -> Line | None:
         return Line(f"{head} no plants above their own normal.")
     count = rows[0]["flagged_count"]
     names = [r["refinery"] + (" (approximate footprint)" if r["approximate"] else "") for r in rows]
-    noun = "plant" if count == 1 else "plants"
-    return Line(f"{head} {number(count)} {noun} above their own normal: {', '.join(names)}.")
+    words = "plant above its own normal" if count == 1 else "plants above their own normal"
+    return Line(f"{head} {number(count)} {words}: {', '.join(names)}.")
 
 
 def _lines(rows: list[Line]) -> tuple[Line, ...]:
@@ -211,6 +212,8 @@ def build(figures: Figures, summary: str | None) -> Note:
     if flare is not None:
         sections.append(Section("FLARE SIGNAL", (flare,)))
     footer = list(FOOTER)
+    if flare is not None:
+        footer.append(FLARE_CREDIT)
     if summary is not None:
         footer.append(MODEL_LINE)
     subject = (

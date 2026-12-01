@@ -259,7 +259,7 @@ def test_one_flagged_plant_reads_singular() -> None:
     body = render.text(
         render.build(figures(flare=[flare_row("Old Harbour Refinery", True, 1)]), None)
     )
-    assert "1 plant above their own normal: Old Harbour Refinery (approximate footprint)." in body
+    assert "1 plant above its own normal: Old Harbour Refinery (approximate footprint)." in body
 
 
 def test_a_scored_day_with_no_flag_says_so() -> None:
@@ -277,6 +277,14 @@ def test_the_flare_signal_changes_no_total_and_no_summary_fact() -> None:
     plain = render.build(figures(), None)
     flared = render.build(figures(flare=FLARED), None)
     assert flared.header == plain.header
+    assert [f for f in flared.footer if f != render.FLARE_CREDIT] == list(plain.footer)
     assert flared.subject == plain.subject
     assert facts(figures(flare=FLARED)) == facts(figures())
     assert "Old Harbour" not in str(facts(figures(flare=FLARED)))
+
+
+def test_the_firms_credit_shows_only_with_the_flare_section() -> None:
+    flared = render.build(figures(flare=FLARED), None)
+    assert render.FLARE_CREDIT in flared.footer
+    assert "Flare detections: NASA FIRMS VIIRS." in render.html_body(flared)
+    assert render.FLARE_CREDIT not in render.build(figures(), None).footer

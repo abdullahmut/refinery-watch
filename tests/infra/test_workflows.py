@@ -98,11 +98,20 @@ def test_image_is_pushed_to_ghcr_with_version_and_commit_tags() -> None:
     assert build["platforms"] == "linux/amd64"
     assert build["tags"].splitlines() == [
         "${{ env.IMAGE }}:${{ github.ref_name }}",
-        "${{ env.IMAGE }}:${{ github.sha }}",
+        "${{ env.IMAGE }}:${{ env.REVISION }}",
     ]
-    assert "org.opencontainers.image.revision=${{ github.sha }}" in build["labels"]
+    assert "org.opencontainers.image.revision=${{ env.REVISION }}" in build["labels"]
     assert 'IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/refinery-watch"' in RELEASE_TEXT
     assert step("docker/login-action@")["with"]["registry"] == "ghcr.io"
+
+
+def test_revision_is_the_peeled_tag_commit_not_github_sha() -> None:
+    check = next(s for s in IMAGE["steps"] if s.get("name") == "Check the tag")
+    assert "revision=\"$(git rev-parse 'HEAD^{commit}')\"" in check["run"]
+    assert 'merge-base --is-ancestor "$revision" origin/main' in check["run"]
+    assert 'echo "REVISION=$revision" >> "$GITHUB_ENV"' in check["run"]
+    assert "github.sha" not in RELEASE_TEXT
+    assert "GITHUB_SHA" not in RELEASE_TEXT
 
 
 def test_digest_is_attested_and_written_to_the_summary() -> None:

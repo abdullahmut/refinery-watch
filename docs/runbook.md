@@ -229,7 +229,16 @@ Do not deploy from 01:00 to 03:00 UTC, when the note runs.
    built from the checked-out commit and starts with no network. If `gh` is installed on the box,
    it also runs `gh attestation verify` and stops if that fails. Without `gh` it prints that the
    attestation was not checked there, which is why step 3 runs on the laptop. It never logs in to
-   another host. Data runs no job from the image yet, so it needs no deploy.
+   another host. Data runs no job from the image, only the backup host script, so it needs no
+   deploy.
+
+5. `deploy.sh` only writes the image ref. It does not touch the crontab. On a new box, or when
+   `infra/cron/` changed in this release, install the schedule from the same checkout, as in
+   [Scheduled jobs and pings](#scheduled-jobs-and-pings). Do this on data too, with role `data`:
+
+   ```
+   sudo infra/ops/install-cron.sh <ingest|app|data>
+   ```
 
 Verify:
 
@@ -760,7 +769,7 @@ all output to `/var/log/refinery-watch/<job>.log`. The logs are readable by `dep
 logrotate keeps 14 days. Container jobs run through `infra/ops/in-image.sh`, which starts the image
 named in `/etc/refinery-watch/image` as `refinery-watch-<job>`, with a memory limit of 192 MB on
 ingest and 256 MB on app, and stops the container when the time limit is hit. The image file holds
-one digest-pinned reference and is written by the deploy (record 034).
+one digest-pinned reference and is written by `scripts/deploy.sh` (see [Deploy](#deploy)).
 
 Exit codes: the job's own, 124 or 137 after the time limit, 2 for a missing env file, 75 when the
 lock stayed busy. The note also exits 75 when another note run is still in progress, and sends

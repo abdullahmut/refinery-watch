@@ -31,11 +31,13 @@ Built:
   `infra/ops/job.sh` with a lock, a time limit and a Healthchecks ping
   ([060](decisions/060-healthchecks-for-job-pings.md)).
 - The nightly encrypted backup and the restore script (record 033).
+- The release workflow, which builds the job image on a version tag and pushes it to GHCR, and
+  `scripts/deploy.sh`, run on each Droplet, which pulls it by digest and writes the ref the jobs
+  run.
 
 Specified, not built:
 
 - Error capture with Sentry.
-- Deploy, which also installs the crontab and the image the jobs run.
 
 ## Droplets
 
@@ -153,6 +155,7 @@ Method and limits: [flare-lead-time.md](research/flare-lead-time.md).
 
 - Whether the spend cap day runs on UTC or Asia/Dubai.
 - What the 06:00 note does if the cap is already spent.
-- How deploys reach the VMs. A draft record exists off this lineage and is not settled here.
+- Whether the deploy also checks tag signatures and runs a health check. A draft record exists
+  off this lineage and is not settled here.
 - Memory limits on app and ingest, beyond the two jobs above. Where to set them is open.
 - The open decisions listed in [docs/definitions.md](definitions.md).

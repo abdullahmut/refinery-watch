@@ -44,6 +44,8 @@ It does not replace a commercial outage service. Its limits:
   limits and a Healthchecks ping per job ([060](docs/decisions/060-healthchecks-for-job-pings.md)).
 - A nightly Postgres dump, encrypted with age and uploaded to the backup bucket, and a restore
   script that checks row counts against the dump. Tested on a local database only.
+- A release workflow that builds the job image on a version tag and pushes it to GHCR, and
+  `scripts/deploy.sh`, run on each Droplet, which pulls it by digest and records it for the jobs.
 
 Nothing is deployed. The flare method has not been run on
 real FIRMS history, so it reports no hit rate or lead time. See
@@ -54,7 +56,6 @@ real FIRMS history, so it reports no hit rate or lead time. See
 - The full note: tables by region and unit type, revision lines, the 30-day outlook, job health
   and spend lines.
 - Error capture with Sentry.
-- Deploy, which also installs the crontab and the image the jobs run.
 
 No regulator data is ingested yet. The `tceq_event` table exists and nothing writes to it.
 

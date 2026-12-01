@@ -1,0 +1,9 @@
+# Data Droplet. Installed as /etc/cron.d/refinery-watch by infra/ops/install-cron.sh.
+# Times are UTC; the host clock must be UTC (record 030). The nightly backup runs at 03:30, after
+# the note and its last retry (record 033). It is a host script, not a container.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+OPS=/opt/refinery-watch/infra/ops
+
+30 3 * * * deploy $OPS/job.sh --lock backup --hc BACKUP backup -- $OPS/backup.sh

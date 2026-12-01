@@ -1,0 +1,14 @@
+# App Droplet. Installed as /etc/cron.d/refinery-watch by infra/ops/install-cron.sh.
+# Times are UTC; the host clock must be UTC (record 030). Extraction and the note each have their
+# own lock, 256 MB each (record 031). Extraction never starts in hour 01.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+OPS=/opt/refinery-watch/infra/ops
+
+45 0,2-23 * * * deploy $OPS/job.sh --lock extract --hc EXTRACT extract -- $OPS/in-image.sh 256m python -m refinery_watch.extract run
+# The note at 02:00 UTC, which is 06:00 Asia/Dubai all year: Dubai has no daylight saving.
+# The 02:20 and 03:00 runs are retries and do nothing once the note is sent.
+0 2 * * * deploy $OPS/job.sh --lock note --hc NOTE note -- $OPS/in-image.sh 256m python -m refinery_watch.note send
+20 2 * * * deploy $OPS/job.sh --lock note --hc NOTE note -- $OPS/in-image.sh 256m python -m refinery_watch.note send
+0 3 * * * deploy $OPS/job.sh --lock note --hc NOTE note -- $OPS/in-image.sh 256m python -m refinery_watch.note send

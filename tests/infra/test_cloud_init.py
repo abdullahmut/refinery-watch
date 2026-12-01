@@ -207,6 +207,11 @@ def test_no_secret_words_in_rendered_text(role: str) -> None:
         assert word not in text
 
 
+@pytest.mark.parametrize("role", ROLES)
+def test_host_clock_is_utc(role: str) -> None:
+    assert render(role)["timezone"] == "Etc/UTC"
+
+
 def test_data_box_has_age_for_the_backup() -> None:
     assert "age" in render("data")["packages"]
     assert "age" not in render("app")["packages"]

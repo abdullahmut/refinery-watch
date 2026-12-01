@@ -133,7 +133,7 @@ def test_figures_split_new_ongoing_and_restarted(owner: Conn, app: Conn) -> None
     assert [r["chain_id"] for r in figures.ongoing] == [ids["ongoing"]]
     assert [r["chain_id"] for r in figures.restarted] == [ids["restart"]]
     assert figures.ongoing[0]["overdue"] is True
-    assert [r["chain_id"] for r in figures.restarting] == [ids["new"]]
+    assert figures.restarting == []
     t = figures.totals
     assert t["offline_kbd"] == Decimal("255.5")
     assert t["open_count"] == 2
@@ -313,13 +313,29 @@ def test_a_chain_restarting_soon_is_not_also_ongoing(owner: Conn, app: Conn) -> 
     owner.commit()
     figures = load_figures(app, window(app, as_of_now(app)))
     assert [r["chain_id"] for r in figures.ongoing] == [ids["ongoing"]]
-    assert [r["chain_id"] for r in figures.restarting] == [soon, ids["new"]]
+    assert [r["chain_id"] for r in figures.restarting] == [soon]
     t = figures.totals
     assert t["open_count"] == 3
     assert t["offline_kbd"] == Decimal("285.5")
     body = render.text(render.build(figures, None))
     assert body.count("VDU") == 1
     assert "285.5 kb/d across 3 outages" in body
+
+
+def test_a_new_chain_due_back_soon_is_listed_only_as_new(owner: Conn, app: Conn) -> None:
+    ids = seed(owner)
+    figures = load_figures(app, window(app, as_of_now(app)))
+    lists = {
+        "new": figures.new,
+        "ongoing": figures.ongoing,
+        "restarting": figures.restarting,
+    }
+    found = [name for name, rows in lists.items() if ids["new"] in {r["chain_id"] for r in rows}]
+    assert found == ["new"]
+    restart = figures.new[0]["expected_restart_date"]
+    body = render.text(render.build(figures, None))
+    assert f"Restart {render.day(restart)}." in body
+    assert body.count("HCU") == 1
 
 
 def test_an_outage_not_yet_started_is_not_listed_as_restarting(owner: Conn, app: Conn) -> None:

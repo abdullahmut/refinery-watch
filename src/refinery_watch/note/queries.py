@@ -20,8 +20,9 @@ KEPT: Final = """
   GROUP BY e.chain_id
 """
 
-# An open outage expected back within 7 days of the note date. It is listed under restarting
-# and left out of ongoing, so no chain shows in both. An overdue one stays ongoing.
+# An open outage expected back within 7 days of the note date. Each chain shows in one list:
+# new in this window goes under new, else restarting soon goes under restarting, else ongoing.
+# An overdue one stays ongoing.
 RESTARTING_SOON: Final = (
     "coalesce(o.expected_restart_date BETWEEN %(note_date)s AND %(note_date)s + 7, false)"
 )
@@ -117,11 +118,12 @@ WITH kept AS (@KEPT@)
 SELECT o.chain_id, r.name AS refinery, r.country, @UNIT_o@,
        o.capacity_affected_kbd AS kbd, o.capacity_basis, o.expected_restart_date, o.confidence
 FROM outage_as_of(%(as_of)s) o
+JOIN kept k ON k.chain_id = o.chain_id
 JOIN refinery r ON r.id = o.refinery_id
 LEFT JOIN refinery_unit u ON u.id = o.refinery_unit_id
 WHERE @RESTARTING_SOON@
   AND o.start_date <= %(note_date)s
-  AND o.chain_id IN (SELECT chain_id FROM kept)
+  AND k.first_kept <= %(prev_as_of)s
 ORDER BY o.expected_restart_date, o.capacity_affected_kbd DESC NULLS LAST, o.chain_id
 """
 )

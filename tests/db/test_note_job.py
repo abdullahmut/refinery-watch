@@ -251,7 +251,8 @@ def test_the_next_note_counts_from_the_last_sent_one(owner: Conn, app: Conn) -> 
     assert win.first_note is False
     figures = load_figures(app, win)
     assert figures.new == []
-    assert {r["chain_id"] for r in figures.ongoing} == {ids["ongoing"], ids["new"]}
+    assert [r["chain_id"] for r in figures.ongoing] == [ids["ongoing"]]
+    assert [r["chain_id"] for r in figures.restarting] == [ids["new"]]
     assert figures.restarted == []
 
 
@@ -294,6 +295,31 @@ def test_a_regulator_only_chain_is_new_when_it_gains_a_company_source(
     assert figures.totals["new_count"] == 1
     assert figures.totals["regulator_only_count"] == 0
     assert ids["regulator"] not in {r["chain_id"] for r in figures.ongoing}
+
+
+def test_a_chain_restarting_soon_is_not_also_ongoing(owner: Conn, app: Conn) -> None:
+    ids = seed(owner)
+    now = database_now(owner)
+    today = now.date()
+    soon = insert_raw_outage(
+        owner,
+        refinery_unit_id=unit_id(owner, "R9001", "VDU"),
+        capacity_affected_kbd=Decimal("30"),
+        start_date=today - timedelta(days=5),
+        expected_restart_date=today + timedelta(days=2),
+        known_at=now - timedelta(days=3),
+    )
+    source(owner, soon, add_document(owner, 8))
+    owner.commit()
+    figures = load_figures(app, window(app, as_of_now(app)))
+    assert [r["chain_id"] for r in figures.ongoing] == [ids["ongoing"]]
+    assert [r["chain_id"] for r in figures.restarting] == [soon, ids["new"]]
+    t = figures.totals
+    assert t["open_count"] == 3
+    assert t["offline_kbd"] == Decimal("285.5")
+    body = render.text(render.build(figures, None))
+    assert body.count("VDU") == 1
+    assert "285.5 kb/d across 3 outages" in body
 
 
 def test_an_outage_not_yet_started_is_not_listed_as_restarting(owner: Conn, app: Conn) -> None:

@@ -21,7 +21,9 @@ The second. The note is one page with:
 - a header line: kb/d offline now, the outage count, and the regulator-only count;
 - the two-sentence summary, or a fixed fallback line;
 - new outages since the last sent note, ongoing outages, and restarts, both those reported in
-  the window and those expected within 7 days, each with source links;
+  the window and those expected within 7 days, each with source links. An open outage expected
+  back within 7 days is listed under restarts and not under ongoing; an overdue one stays
+  ongoing;
 - the EIA weekly US utilisation line, with the change from the week before.
 
 The rules that do not change:

@@ -20,6 +20,12 @@ KEPT: Final = """
   GROUP BY e.chain_id
 """
 
+# An open outage expected back within 7 days of the note date. It is listed under restarting
+# and left out of ongoing, so no chain shows in both. An overdue one stays ongoing.
+RESTARTING_SOON: Final = (
+    "coalesce(o.expected_restart_date BETWEEN %(note_date)s AND %(note_date)s + 7, false)"
+)
+
 UNIT: Final = """
   CASE WHEN {t}.whole_plant THEN 'whole plant'
        WHEN u.id IS NULL THEN 'unit not named'
@@ -30,7 +36,7 @@ UNIT: Final = """
 
 def _sql(template: str) -> str:
     """Fills the shared fragments into a query. Only module constants go in."""
-    out = template.replace("@KEPT@", KEPT)
+    out = template.replace("@KEPT@", KEPT).replace("@RESTARTING_SOON@", RESTARTING_SOON)
     for table in ("c", "o"):
         out = out.replace(f"@UNIT_{table}@", UNIT.format(t=table))
     return out
@@ -82,6 +88,7 @@ JOIN kept k ON k.chain_id = o.chain_id
 JOIN refinery r ON r.id = o.refinery_id
 LEFT JOIN refinery_unit u ON u.id = o.refinery_unit_id
 WHERE o.start_date <= %(note_date)s AND k.first_kept <= %(prev_as_of)s
+  AND NOT @RESTARTING_SOON@
 ORDER BY o.capacity_affected_kbd DESC NULLS LAST, o.start_date, o.chain_id
 """
 )
@@ -112,7 +119,7 @@ SELECT o.chain_id, r.name AS refinery, r.country, @UNIT_o@,
 FROM outage_as_of(%(as_of)s) o
 JOIN refinery r ON r.id = o.refinery_id
 LEFT JOIN refinery_unit u ON u.id = o.refinery_unit_id
-WHERE o.expected_restart_date BETWEEN %(note_date)s AND %(note_date)s + 7
+WHERE @RESTARTING_SOON@
   AND o.start_date <= %(note_date)s
   AND o.chain_id IN (SELECT chain_id FROM kept)
 ORDER BY o.expected_restart_date, o.capacity_affected_kbd DESC NULLS LAST, o.chain_id

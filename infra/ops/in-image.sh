@@ -45,13 +45,13 @@ done
 
 # A container still running under this name is a run that outlived its time limit: refuse, as a
 # busy lock does. One that has exited is left over from a killed run and is removed.
-state="$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || true)"
+state="$(docker inspect --type container -f '{{.State.Running}}' "$name" 2>/dev/null || true)"
 if [ "$state" = true ]; then
   echo "in-image: container $name is still running; not starting another" >&2
   exit 75
 fi
 if [ -n "$state" ]; then
-  docker rm "$name" >/dev/null
+  docker rm "$name" >/dev/null 2>&1 || true
 fi
 docker "${args[@]}" "$image" "$@" &
 pid=$!

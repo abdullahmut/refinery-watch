@@ -268,7 +268,7 @@ def test_in_image_passes_keys_by_name_with_a_memory_limit(tmp_path: Path) -> Non
     assert result.returncode == 0, result.stderr
     calls = read(tmp_path / "calls.log").splitlines()
     assert calls == [
-        "docker inspect -f {{.State.Running}} refinery-watch-demo",
+        "docker inspect --type container -f {{.State.Running}} refinery-watch-demo",
         "docker run --rm --name refinery-watch-demo --memory 192m --memory-swap 192m"
         " --security-opt no-new-privileges:true -e EIA_API_KEY -e NOTE_FROM "
         f"{DIGEST} python -m refinery_watch.note send",
@@ -371,7 +371,7 @@ def test_in_image_refuses_while_the_container_is_still_running(tmp_path: Path) -
     assert result.returncode == 75
     assert "container refinery-watch-demo is still running" in result.stderr
     calls = read(tmp_path / "calls.log").splitlines()
-    assert calls == ["docker inspect -f {{.State.Running}} refinery-watch-demo"]
+    assert calls == ["docker inspect --type container -f {{.State.Running}} refinery-watch-demo"]
 
 
 def test_in_image_removes_an_exited_container_first(tmp_path: Path) -> None:
@@ -379,7 +379,7 @@ def test_in_image_removes_an_exited_container_first(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     calls = read(tmp_path / "calls.log").splitlines()
     assert calls[:2] == [
-        "docker inspect -f {{.State.Running}} refinery-watch-demo",
+        "docker inspect --type container -f {{.State.Running}} refinery-watch-demo",
         "docker rm refinery-watch-demo",
     ]
     assert calls[2].startswith("docker run --rm --name refinery-watch-demo ")

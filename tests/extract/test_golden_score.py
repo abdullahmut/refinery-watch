@@ -361,6 +361,24 @@ def test_a_non_loopback_database_is_refused_before_the_run(
     assert ran == []
 
 
+def test_an_unset_database_url_is_refused_by_name(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = {"GOLDEN_PATH": "golden.json", "GOLDEN_FIXTURES_DIR": "pages"}
+    ran: list[str] = []
+    monkeypatch.setattr(golden_module, "_setting", lambda name: settings.get(name, ""))
+    monkeypatch.setattr(golden_module, "run_golden", lambda *a, **k: ran.append("run"))
+    assert golden_module.main(["--replay", "somewhere"]) == 2
+    assert ran == []
+    assert "GOLDEN_DATABASE_URL is not set" in capsys.readouterr().err
+
+
+def test_the_runner_holds_no_database_url() -> None:
+    source = Path(golden_module.__file__).read_text(encoding="utf-8")
+    assert "postgresql://" not in source
+    assert not hasattr(golden_module, "DEFAULT_DATABASE_URL")
+
+
 def test_a_failed_outcome_save_is_logged_not_raised(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -448,6 +466,7 @@ def test_main_passes_golden_out_dir_to_the_run(
         "GOLDEN_PATH": str(tmp_path / "golden.json"),
         "GOLDEN_FIXTURES_DIR": str(tmp_path / "pages"),
         "GOLDEN_OUT_DIR": str(tmp_path / "elsewhere"),
+        "GOLDEN_DATABASE_URL": GOOD_URL,
     }
     seen: dict[str, Any] = {}
 

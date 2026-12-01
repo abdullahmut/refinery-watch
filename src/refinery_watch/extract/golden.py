@@ -659,9 +659,6 @@ def render_json(report: GoldenReport) -> str:
 
 GOLDEN_CANDIDATE_LINE_BYTES: Final = 1000
 GOLDEN_APP_ROLE: Final = "refinery_test_app"
-DEFAULT_DATABASE_URL: Final = (
-    "postgresql://refinery_test_owner:refinery_test_owner@127.0.0.1:5432/refinery_watch_test"
-)
 LOOPBACK_HOSTS: Final = frozenset({"127.0.0.1", "localhost", "::1"})
 LOOPBACK_ADDRESSES: Final = frozenset({"127.0.0.1", "::1"})
 ALLOWED_CONNINFO: Final = frozenset(
@@ -1312,7 +1309,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not golden_path or not fixtures_dir:
         sys.stderr.write("GOLDEN_PATH and GOLDEN_FIXTURES_DIR must be set\n")
         return 2
-    url = _setting("GOLDEN_DATABASE_URL") or DEFAULT_DATABASE_URL
+    url = _setting("GOLDEN_DATABASE_URL")
+    if not url:
+        sys.stderr.write(
+            "GOLDEN_DATABASE_URL is not set: give the owner role URL of a loopback test database\n"
+        )
+        return 2
     out_setting = _setting("GOLDEN_OUT_DIR")
     out_dir = Path(out_setting) if out_setting else default_out_dir(Path(golden_path))
     try:

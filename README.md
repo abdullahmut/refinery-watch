@@ -135,6 +135,9 @@ bash scripts/live-run.sh                # up, migrate, seed, fetch, extract, sen
 bash scripts/live-run.sh --check        # checks .env only
 ```
 
+`make golden-score` needs `GOLDEN_DATABASE_URL` (owner role on a loopback test database),
+`GOLDEN_PATH` and `GOLDEN_FIXTURES_DIR` in the shell. It has no default database.
+
 `scripts/live-run.sh` stops at the first failing step and names it. It refuses a `PG_HOST` that
 is not loopback, and it needs every key it lists, including a read-write token for the raw
 bucket.

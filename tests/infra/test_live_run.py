@@ -312,3 +312,21 @@ def test_the_firms_key_is_not_required_by_the_check(tmp_path: Path) -> None:
     result = check(full_env(tmp_path))
     assert result.returncode == 0, result.stderr
     assert "FIRMS_MAP_KEY" not in result.stderr
+
+
+def test_a_failed_circles_step_warns_and_the_fetch_still_runs(tmp_path: Path) -> None:
+    repo, log, env = fake_repo(
+        tmp_path, FIRMS_MAP_KEY=FIRMS_KEY, REFINERY_LOCATIONS_CSV_PATH=locations(tmp_path)
+    )
+    env["STUB_FAIL"] = "footprints --circles"
+    result = run_full(repo, env)
+    assert result.returncode == 0, result.stderr
+    assert "WARN: flare circles failed (exit 7)" in result.stderr
+    assert "WARN: flare fetch failed" not in result.stderr
+    assert made(log)[6:] == [
+        "flare footprints --circles",
+        "flare fetch",
+        "extract run",
+        "note send",
+    ]
+    assert FIRMS_KEY not in result.stdout + result.stderr

@@ -166,6 +166,31 @@ def test_footprints_circles_writes_approximate_circles_without_a_request(
     assert "job=flare_footprint_circles status=ok" in capsys.readouterr().out
 
 
+def test_footprints_circles_notes_an_unknown_id_and_still_writes_the_rest(
+    env: pytest.MonkeyPatch,
+    tmp_path: Path,
+    owner: Callable[[str], list[dict[str, object]]],
+) -> None:
+    path = tmp_path / "two.csv"
+    path.write_text(
+        CSV_HEADER
+        + "R9001,29.745,-95.012,2500,,https://example.test/a,yes\n"
+        + "R8888,10.0,10.0,2500,,https://example.test/b,no\n"
+    )
+    env.setenv("REFINERY_LOCATIONS_CSV_PATH", str(path))
+    assert cli.main(["footprints", "--circles"], now=clock) == 0
+    assert owner("SELECT refinery_id FROM plant_footprint") == [{"refinery_id": "R9001"}]
+    assert runs(owner) == [
+        {
+            "job": "flare_footprint_circles",
+            "status": "ok",
+            "rows_in": 2,
+            "rows_out": 1,
+            "error": "1 skipped, not in refinery: R8888",
+        }
+    ]
+
+
 def test_footprints_circles_keeps_an_osm_outline(
     env: pytest.MonkeyPatch,
     seeded_schema: str,

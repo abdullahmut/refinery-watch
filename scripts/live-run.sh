@@ -130,11 +130,14 @@ flare_fetch() {
     echo "skip: REFINERY_LOCATIONS_CSV_PATH is not a file, flare fetch skipped"
     return 0
   fi
+  # The fetch runs whatever the circles step returned; it uses the footprints that exist.
   local rc=0
   uvr python -m refinery_watch.flare footprints --circles || rc=$?
-  if [ "$rc" -eq 0 ]; then
-    uvr python -m refinery_watch.flare fetch || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "live-run: WARN: flare circles failed (exit $rc); fetching with the footprints stored" >&2
   fi
+  rc=0
+  uvr python -m refinery_watch.flare fetch || rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "live-run: WARN: flare fetch failed (exit $rc); the note goes on without new flare data" >&2
   fi

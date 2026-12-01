@@ -369,7 +369,8 @@ def circle(location: Location) -> FootprintChoice:
 def write_circles(conn: Conn, locations: Sequence[Location]) -> RunOutcome:
     """A circle for each known plant that has no footprint or only a circle. Never fetches.
 
-    A plant whose current footprint is an OSM outline keeps it.
+    A plant whose current footprint is an OSM outline keeps it. An id not in `refinery` is
+    counted and noted; it does not fail the run.
     """
     known_refineries = _known_ids(conn)
     kinds: dict[str, str] = {
@@ -378,19 +379,19 @@ def write_circles(conn: Conn, locations: Sequence[Location]) -> RunOutcome:
             "SELECT refinery_id, kind FROM footprint_current_as_of(clock_timestamp())"
         ).fetchall()
     }
-    notes: list[str] = []
+    unknown: list[str] = []
     written = 0
     for location in sorted(locations, key=lambda loc: loc.refinery_id):
         if location.refinery_id not in known_refineries:
-            notes.append(f"{location.refinery_id} is not a known refinery")
+            unknown.append(location.refinery_id)
             continue
         if kinds.get(location.refinery_id, "point_radius") != "point_radius":
             continue
         if write_footprint(conn, location, circle(location), None) is not None:
             written += 1
     conn.commit()
-    status: RunStatus = "failed" if notes else "ok"
-    return RunOutcome(status, len(locations), written, "; ".join(notes) or None)
+    note = f"{len(unknown)} skipped, not in refinery: {', '.join(unknown)}" if unknown else None
+    return RunOutcome("ok", len(locations), written, note)
 
 
 def run_footprints(

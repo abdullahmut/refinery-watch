@@ -610,3 +610,20 @@ def test_an_unexpected_error_is_logged_by_type_only(
     assert "RuntimeError" in out.out
     assert "secret detail" not in out.out + out.err
     assert FIRMS_KEY not in str(runs(owner))
+
+
+def test_an_unexpected_error_exits_1_with_the_key_redacted_and_no_traceback(
+    env: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def explode(*args: object) -> int:
+        raise RuntimeError(f"boom at /api/area/csv/{FIRMS_KEY}/x")
+
+    env.setattr(cli, "_dispatch", explode)
+    assert cli.main(["fetch"], store=FakeStore(), now=clock) == 1
+    out = capsys.readouterr()
+    text = out.out + out.err + caplog.text
+    assert FIRMS_KEY not in text
+    assert "unexpected error RuntimeError: boom at /api/area/csv/REDACTED/x" in out.out
+    assert "Traceback" not in text

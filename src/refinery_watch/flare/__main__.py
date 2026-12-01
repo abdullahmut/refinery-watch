@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from refinery_watch.config import (
 )
 from refinery_watch.db.connect import Conn, connect
 from refinery_watch.flare import alert, calibrate, fetch, firms, footprints, overpass, research
+from refinery_watch.flare.firms import redacted
 from refinery_watch.mail.resend import Mailer, ResendClient
 from refinery_watch.objects import ObjectStoreError, RawStore, S3RawStore
 from refinery_watch.sources.clean import clean_text
@@ -409,12 +411,24 @@ def main(
     mailer: Mailer | None = None,
     now: Callable[[], datetime] = utc_now,
 ) -> int:
+    """Runs one command. An unexpected error is logged with the FIRMS key redacted, never as a
+    traceback, so the key cannot reach a log through one."""
     _setup_logging()
+    try:
+        return _main(argv, Injected(transport, resolve, store, mailer, now))
+    except Exception as exc:
+        key = os.environ.get("FIRMS_MAP_KEY", "")
+        log.error(
+            "unexpected error %s: %s", type(exc).__name__, clean_text(redacted(str(exc), key))
+        )
+        return FAILED
+
+
+def _main(argv: Sequence[str] | None, inj: Injected) -> int:
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else USAGE
-    inj = Injected(transport, resolve, store, mailer, now)
     try:
         url = app_database_url()
         cfg = _load_settings(args, inj)

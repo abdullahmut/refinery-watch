@@ -52,12 +52,16 @@ A link is only made from an http or https URL.
 
 - No region or unit-type table, revision lines, 30-day outlook, job health or spend footer yet.
   They are additions to the same queries and renderer.
-- Nothing schedules the note yet. It runs by hand with `make note-send` until the scheduling
-  work lands.
+- The app crontab runs the note at 02:00 UTC, with retries at 02:20 and 03:00. `make note-send`
+  still runs it by hand.
 - There is no separate test send. `note-preview` writes the note with no model call, no send and
   no row; `note-send` is the real send.
-- A failed send leaves a `send_failed` row. The next run builds a new row and sends with a new
-  idempotency key.
+- A failed send leaves a `send_failed` row. The next run for the same Dubai date does not build
+  a new note: it sends that stored row's subject, html and text again under the same key,
+  `refinery-watch-note-<date>`, so the provider drops it if the first attempt went out. A 409
+  `invalid_idempotent_request` means an email already went out under the key; the row is marked
+  sent with `send_detail = idempotent_conflict`. (Amended 2026-12-01; the first version built a new
+  row with a new key, which could send the note twice.)
 
 ## Amendment, 2026-12-01: one flare signal line
 

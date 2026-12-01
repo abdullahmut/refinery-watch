@@ -1,8 +1,9 @@
 # App Droplet. Installed as /etc/cron.d/refinery-watch by infra/ops/install-cron.sh.
 # Times are UTC; the host clock must be UTC (record 030). Extraction and the note each have their
 # own lock, 256 MB each (record 031). Extraction waits for its lock only until minute 59 and
-# never starts in hour 01. The note runs at most 15 min, plus 1 min to be killed, so the 02:20
-# retry is never blocked by the 02:00 run.
+# never starts in hour 01. The note runs at most 15 min, plus 1 min to be killed. Its job_run row
+# counts as stale after 17 min, so a killed 02:00 run does not block the 02:20 retry, which sends
+# the stored note again under the same key.
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MAILTO=""

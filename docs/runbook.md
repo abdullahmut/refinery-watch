@@ -656,8 +656,9 @@ the host clock is UTC: cloud-init sets `Etc/UTC`, and the install script refuses
 No line uses `CRON_TZ`. A source that is run again inside its own fetch interval logs
 `status=skipped` and fetches nothing, so the hourly slots are safe. Each lock wait ends before
 minute 59 of the hour, so a 00:xx line never starts in hour 01, which is kept clear for the note.
-A run over its time limit gets TERM, then KILL 60 seconds later. The note's limit ends before its
-next retry.
+A run over its time limit gets TERM, then KILL 60 seconds later. The note's limit, 15 minutes
+plus 1 to kill, ends before its next retry, and the note treats a `job_run` row older than 17
+minutes as stale, so a killed 02:00 run does not block the 02:20 retry.
 
 Each line calls `/opt/refinery-watch/infra/ops/job.sh`. It waits for the job's `flock` lock, loads
 `/opt/refinery-watch/.env`, pings Healthchecks, runs the command under its time limit and appends
@@ -728,6 +729,11 @@ When an alert comes:
 - **Exit 124 or 137.** The run hit its time limit. Read the log for the step it was on.
 - **Exit 75.** The lock stayed busy for the whole wait, or for the note, another note run was still
   in progress. Find a stuck run with `docker ps` and read its log before stopping it.
+- **Note retries.** A retry for the same Dubai date sends the stored note again, unchanged, under
+  the key `refinery-watch-note-<date>`. If Resend answers 409 `invalid_idempotent_request`, an
+  email already went out under that key, for example from a run whose reply was lost or before
+  `NOTE_RECIPIENTS` changed. The log says `detail=idempotent_conflict` and the row is marked sent
+  with `send_detail = idempotent_conflict`. Check the inbox; do not send it again by hand.
 - **Late, with no ping at all.** The box is down, cron is not running, or the crontab is missing.
   Check `systemctl is-active cron` and the file above.
 

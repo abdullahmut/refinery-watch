@@ -54,8 +54,11 @@ class FetchPlan:
 
 
 def live_plans(boxes: Sequence[QueryBox], today: date) -> list[FetchPlan]:
-    """NRT from NOAA-20 and NOAA-21, yesterday and today."""
-    start = today - timedelta(days=1)
+    """NRT from NOAA-20 and NOAA-21, two days ago to today.
+
+    Two days ago is fetched again so the morning run re-scores the note's day after NRT latency.
+    """
+    start = today - timedelta(days=LIVE_RANGE_DAYS - 1)
     return [
         FetchPlan(sat, "NRT", box, start, LIVE_RANGE_DAYS)
         for box in boxes

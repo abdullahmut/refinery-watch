@@ -1,6 +1,6 @@
 import json
 from collections.abc import Iterator
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -359,20 +359,27 @@ def test_an_outage_not_yet_started_is_not_listed_as_restarting(owner: Conn, app:
     assert future not in {r["chain_id"] for r in figures.restarting}
 
 
-def last_complete_day(conn: Conn) -> date:
-    """The last UTC day that has ended and is past 3 hours of NRT latency."""
+def note_as_of(conn: Conn) -> datetime:
+    """A cut-off one minute ahead, so rows seeded now are known by it and the flare day is fixed
+    before seeding."""
+    return as_of_now(conn) + timedelta(minutes=1)
+
+
+def last_complete_day(conn: Conn, as_of: datetime) -> date:
+    """The last UTC day that has ended and is past 3 hours of NRT latency as of `as_of`."""
     row = conn.execute(
-        "SELECT ((now() - interval '3 hours') AT TIME ZONE 'UTC')::date - 1 AS day"
+        "SELECT ((%s::timestamptz - interval '3 hours') AT TIME ZONE 'UTC')::date - 1 AS day",
+        (as_of,),
     ).fetchone()
     assert row is not None
     value: date = row["day"]
     return value
 
 
-def seed_flare(conn: Conn, flagged: bool = True) -> date:
+def seed_flare(conn: Conn, as_of: datetime, flagged: bool = True) -> date:
     """Scored flare days. On the latest complete day R9002 (a circle) and R9001 (an outline) are
     above normal when `flagged`. R9003 was above normal the day before only."""
-    latest = last_complete_day(conn)
+    latest = last_complete_day(conn, as_of)
     circle = add_footprint(conn, "R9002", center_lat=51.9, center_lon=4.3)
     outline = add_footprint(
         conn,
@@ -395,8 +402,9 @@ def test_the_flare_line_names_plants_above_normal_and_touches_no_outage_figure(
     owner: Conn, app: Conn
 ) -> None:
     seed(owner)
-    latest = seed_flare(owner)
-    figures = load_figures(app, window(app, as_of_now(app)))
+    as_of = note_as_of(owner)
+    latest = seed_flare(owner, as_of)
+    figures = load_figures(app, window(app, as_of))
     assert [(r["refinery"], r["approximate"], r["flagged_count"]) for r in figures.flare] == [
         ("Old Harbour Refinery", True, 2),
         ("Testville Refinery", False, 2),
@@ -418,7 +426,7 @@ def test_the_flare_line_names_plants_above_normal_and_touches_no_outage_figure(
 
 def test_the_summary_model_never_sees_the_flare_signal(owner: Conn, app: Conn) -> None:
     seed(owner)
-    seed_flare(owner)
+    seed_flare(owner, note_as_of(owner))
     client, api = client_for(
         summary_answer(
             "Refineries have 255.5 kb/d offline across 2 outages.",
@@ -435,8 +443,9 @@ def test_the_summary_model_never_sees_the_flare_signal(owner: Conn, app: Conn) -
 
 def test_a_scored_day_with_no_plant_above_normal_says_so(owner: Conn, app: Conn) -> None:
     seed(owner)
-    latest = seed_flare(owner, flagged=False)
-    body = render.text(render.build(load_figures(app, window(app, as_of_now(app))), None))
+    as_of = note_as_of(owner)
+    latest = seed_flare(owner, as_of, flagged=False)
+    body = render.text(render.build(load_figures(app, window(app, as_of)), None))
     assert (
         f"Flare signal (not an outage), UTC day {render.day(latest)}:"
         " no plants above their own normal."
@@ -446,7 +455,8 @@ def test_a_scored_day_with_no_plant_above_normal_says_so(owner: Conn, app: Conn)
 
 def test_a_partial_current_day_does_not_hide_yesterdays_flags(owner: Conn, app: Conn) -> None:
     seed(owner)
-    latest = seed_flare(owner)
+    as_of = note_as_of(owner)
+    latest = seed_flare(owner, as_of)
     footprint = owner.execute(
         "SELECT id FROM plant_footprint WHERE refinery_id = 'R9002'"
     ).fetchone()
@@ -454,7 +464,7 @@ def test_a_partial_current_day_does_not_hide_yesterdays_flags(owner: Conn, app: 
     for offset in (1, 2):
         add_day(owner, int(footprint["id"]), latest + timedelta(days=offset), "R9002", z=-0.5)
     owner.commit()
-    figures = load_figures(app, window(app, as_of_now(app)))
+    figures = load_figures(app, window(app, as_of))
     assert {r["flare_day"] for r in figures.flare} == {latest}
     body = render.text(render.build(figures, None))
     assert (
@@ -463,14 +473,30 @@ def test_a_partial_current_day_does_not_hide_yesterdays_flags(owner: Conn, app: 
     ) in body
 
 
+def test_a_day_scored_inside_nrt_latency_is_not_taken_as_complete(owner: Conn, app: Conn) -> None:
+    seed(owner)
+    as_of = note_as_of(owner)
+    latest = last_complete_day(owner, as_of)
+    footprint = add_footprint(owner, "R9002", center_lat=51.9, center_lon=4.3)
+    add_day(owner, footprint, latest - timedelta(days=1), "R9002", n_detections=4, z=7.2)
+    early = datetime.combine(latest + timedelta(days=1), time(2), tzinfo=UTC)
+    add_day(owner, footprint, latest, "R9002", z=0.1, backfilled=True, available_at=early)
+    owner.commit()
+    figures = load_figures(app, window(app, as_of))
+    assert [(r["flare_day"], r["refinery"]) for r in figures.flare] == [
+        (latest - timedelta(days=1), "Old Harbour Refinery")
+    ]
+
+
 def test_no_signal_threshold_means_no_flare_line(owner: Conn, app: Conn) -> None:
     seed(owner)
-    seed_flare(owner, flagged=False)
+    as_of = note_as_of(owner)
+    seed_flare(owner, as_of, flagged=False)
     owner.execute("ALTER TABLE flare_threshold DISABLE TRIGGER USER")
     owner.execute("DELETE FROM flare_threshold WHERE kind = 'signal'")
     owner.execute("ALTER TABLE flare_threshold ENABLE TRIGGER USER")
     owner.commit()
-    figures = load_figures(app, window(app, as_of_now(app)))
+    figures = load_figures(app, window(app, as_of))
     assert figures.flare == []
     assert "FLARE SIGNAL" not in render.text(render.build(figures, None))
 

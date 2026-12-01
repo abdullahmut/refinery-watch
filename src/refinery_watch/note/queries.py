@@ -197,7 +197,8 @@ ORDER BY c.series
 
 # Flare signal on the latest complete scored UTC day: plants whose z clears the signal threshold.
 # A signal, not an outage. It feeds no total and no summary fact. A day counts only once it has
-# ended and 3 hours of NRT latency have passed, so a partial current day is never "latest". No
+# ended and 3 hours of NRT latency have passed, both at the cut-off and when the row was scored,
+# so a partial current day, or one scored too soon, is never "latest". No
 # row when no such day has a score or no signal threshold exists; one row with a NULL refinery
 # when the day has no plant above its normal.
 FLARE_SQL: Final = """
@@ -207,6 +208,7 @@ WITH t AS (
   SELECT d.* FROM flare_day_current_as_of(%(as_of)s) d
   WHERE d.z IS NOT NULL
     AND d.day <= ((%(as_of)s - interval '3 hours') AT TIME ZONE 'UTC')::date - 1
+    AND d.available_at >= ((d.day + 1)::timestamp AT TIME ZONE 'UTC') + interval '3 hours'
 ), latest AS (
   SELECT max(day) AS day FROM scored WHERE EXISTS (SELECT 1 FROM t)
 ), flagged AS (

@@ -116,7 +116,7 @@ def test_area_path_refuses_a_range_outside_one_to_five(days: int) -> None:
 
 
 def test_range_constants() -> None:
-    assert (LIVE_RANGE_DAYS, BACKFILL_RANGE_DAYS) == (2, 5)
+    assert (LIVE_RANGE_DAYS, BACKFILL_RANGE_DAYS) == (3, 5)
 
 
 def test_availability_path() -> None:

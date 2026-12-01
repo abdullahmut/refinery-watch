@@ -235,7 +235,7 @@ def test_a_bad_locations_file_exits_2_and_names_the_line(
     assert "line 2" in capsys.readouterr().err
 
 
-def test_fetch_runs_end_to_end_and_scores_two_days(
+def test_fetch_runs_end_to_end_and_scores_three_days(
     env: pytest.MonkeyPatch,
     seeded_schema: str,
     pg_server: str,
@@ -255,7 +255,7 @@ def test_fetch_runs_end_to_end_and_scores_two_days(
     assert runs(owner) == [
         {"job": "fetch_nasa_firms", "status": "ok", "rows_in": 2, "rows_out": 4, "error": None}
     ]
-    assert owner("SELECT count(*) AS n FROM flare_day") == [{"n": 2}]
+    assert owner("SELECT count(*) AS n FROM flare_day") == [{"n": 3}]
     out = capsys.readouterr()
     assert FIRMS_KEY not in out.out + out.err
 

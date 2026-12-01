@@ -29,6 +29,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_network")]
 
 TODAY = date(2026, 11, 12)
 YESTERDAY = date(2026, 11, 11)
+TWO_DAYS_AGO = date(2026, 11, 10)
 
 
 @pytest.fixture(autouse=True)
@@ -77,6 +78,8 @@ def test_a_live_run_writes_detections_coverage_and_two_days(app: Conn) -> None:
         "SELECT day, satellite, product FROM flare_coverage ORDER BY day, satellite"
     ).fetchall()
     assert [(r["day"], r["satellite"], r["product"]) for r in cover] == [
+        (TWO_DAYS_AGO, "NOAA20", "NRT"),
+        (TWO_DAYS_AGO, "NOAA21", "NRT"),
         (YESTERDAY, "NOAA20", "NRT"),
         (YESTERDAY, "NOAA21", "NRT"),
         (TODAY, "NOAA20", "NRT"),
@@ -84,6 +87,7 @@ def test_a_live_run_writes_detections_coverage_and_two_days(app: Conn) -> None:
     ]
     rows = days(app)
     assert [(r["day"], r["n_detections"], r["frp_sum_mw"]) for r in rows] == [
+        (TWO_DAYS_AGO, 0, Decimal("0.00")),
         (YESTERDAY, 3, Decimal("20.00")),
         (TODAY, 1, Decimal("8.00")),
     ]
@@ -95,7 +99,7 @@ def test_a_live_run_writes_detections_coverage_and_two_days(app: Conn) -> None:
         "VIIRS_NOAA20_NRT",
         "VIIRS_NOAA21_NRT",
     }
-    assert all(r.url.path.endswith("/2/2026-11-11") for r in net.requests)
+    assert all(r.url.path.endswith("/3/2026-11-10") for r in net.requests)
 
 
 def test_the_detection_outside_the_footprint_is_dropped(app: Conn) -> None:
@@ -143,7 +147,7 @@ def test_one_more_detection_for_today_adds_one_superseding_day(app: Conn) -> Non
     second_fetcher, _, _ = make_fetcher(firms_handler(noaa20=more))
     outcome = go(app, second_fetcher, FakeStore())
     assert (outcome.status, outcome.rows_out) == ("ok", 1)
-    assert table_count(app, "flare_day") == 3
+    assert table_count(app, "flare_day") == 4
     latest = app.execute("SELECT * FROM flare_day WHERE day = %s ORDER BY id DESC", (TODAY,))
     row = latest.fetchone()
     assert row is not None
@@ -152,7 +156,7 @@ def test_one_more_detection_for_today_adds_one_superseding_day(app: Conn) -> Non
         2,
         Decimal("12.50"),
     )
-    assert table_count(app, "flare_coverage") == 4
+    assert table_count(app, "flare_coverage") == 6
     then = app.execute(
         "SELECT id FROM flare_day_current_as_of(%s) WHERE day = %s", (first["known_at"], TODAY)
     ).fetchall()
@@ -169,7 +173,7 @@ def test_one_satellite_failing_for_a_box_gives_no_day_but_other_boxes_score(app:
     assert FIRMS_KEY not in (outcome.note or "")
     plants = {r["refinery_id"] for r in app.execute("SELECT refinery_id FROM flare_day")}
     assert plants == {"R9003"}
-    assert table_count(app, "flare_day") == 2
+    assert table_count(app, "flare_day") == 3
     status = app.execute("SELECT status, error FROM job_run ORDER BY id DESC").fetchone()
     assert status is not None
     assert status["status"] == "failed"
@@ -245,14 +249,14 @@ def test_without_footprints_the_run_fails_with_a_clear_note(
         conn.close()
 
 
-def test_live_plans_use_noaa20_and_noaa21_yesterday_and_today() -> None:
+def test_live_plans_use_noaa20_and_noaa21_from_two_days_ago_to_today() -> None:
     box = QueryBox(BBox(-96, 29, -94, 30), ("R9001",))
     plans = live_plans([box], TODAY)
     assert [(p.satellite, p.product, p.start, p.range_days) for p in plans] == [
-        ("NOAA20", "NRT", YESTERDAY, 2),
-        ("NOAA21", "NRT", YESTERDAY, 2),
+        ("NOAA20", "NRT", TWO_DAYS_AGO, 3),
+        ("NOAA21", "NRT", TWO_DAYS_AGO, 3),
     ]
-    assert plans[0].days() == [YESTERDAY, TODAY]
+    assert plans[0].days() == [TWO_DAYS_AGO, YESTERDAY, TODAY]
 
 
 def test_fetch_one_returns_the_detections_written_and_zero_for_a_known_reply(app: Conn) -> None:
@@ -274,7 +278,7 @@ def test_a_known_reply_does_not_add_coverage_twice(app: Conn) -> None:
     run_id = start_job(app)
     fetch_one(app, fetcher, FakeStore(), run_id, FIRMS_KEY, plan, footprints)
     fetch_one(app, fetcher, FakeStore(), run_id, FIRMS_KEY, plan, footprints)
-    assert table_count(app, "flare_coverage") == 2
+    assert table_count(app, "flare_coverage") == 3
 
 
 def test_a_cross_host_redirect_is_refused_and_not_followed(app: Conn) -> None:

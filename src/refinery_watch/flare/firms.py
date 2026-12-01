@@ -23,7 +23,7 @@ SATELLITES: Final[tuple[Satellite, ...]] = ("SNPP", "NOAA20", "NOAA21")
 # flare_satellites holds the same date.
 NOAA21_FROM: Final = date(2026, 11, 2)
 LIVE_SATELLITES: Final[tuple[Satellite, ...]] = ("NOAA20", "NOAA21")
-LIVE_RANGE_DAYS: Final = 2
+LIVE_RANGE_DAYS: Final = 3  # two days ago to today
 BACKFILL_RANGE_DAYS: Final = 5  # days per backfill request
 MAX_RANGE_DAYS: Final = 5
 MAX_BOX_DEGREES: Final = 5.0

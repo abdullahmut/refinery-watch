@@ -25,14 +25,18 @@ Built:
 - The flare signal, tested on synthetic data and hand-made fixtures. Flare alert sending through
   Resend is code only and has never been run.
 - Terraform and cloud-init for three Droplets. Compose for the data Droplet.
+- Host cron, one file per Droplet in `infra/cron/`: ingest runs the fetches, app runs extraction
+  and the note, data runs the nightly backup (records 030 and 031). Each job runs through
+  `infra/ops/job.sh` with a lock, a time limit and a Healthchecks ping
+  ([060](decisions/060-healthchecks-for-job-pings.md)).
+- The nightly encrypted backup and the restore script (record 033).
 
 Specified, not built:
 
 - LLM extraction and the spend cap.
 - The morning note and its email.
-- Scheduling and monitoring.
-- Backups: the nightly dump, the second copy and the restore script.
-- Deploy.
+- Error capture with Sentry.
+- Deploy, which also installs the crontab and the image the jobs run.
 
 ## Droplets
 
@@ -75,7 +79,7 @@ store, and nothing has been written to it yet. Two buckets:
 
 - raw, at `raw/{source}/{yyyy}/{mm}/{dd}/{sha}.{ext}`, where `ext` is `html` for article pages
   and `json` for API responses. Ingest writes. App reads.
-- backup, for the nightly dump. Only the data Droplet holds its key. No backup job exists yet.
+- backup, for the nightly dump. Only the data Droplet holds its key. `infra/ops/backup.sh` writes to it at 03:30 UTC.
 
 No object store container runs on any Droplet.
 
@@ -148,8 +152,6 @@ Method and limits: [flare-lead-time.md](research/flare-lead-time.md).
 
 ## Undecided
 
-- Which Droplet runs extraction and the note job.
-- Whether cron runs on the host or in a container.
 - Which service sends the note, and what its idempotency rule is.
 - Whether the spend cap day runs on UTC or Asia/Dubai.
 - What the 06:00 note does if the cap is already spent.

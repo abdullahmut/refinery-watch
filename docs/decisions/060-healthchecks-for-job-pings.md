@@ -3,14 +3,15 @@
 Date: 2026-12-01
 
 Replaces the check-in part of [032](032-sentry-errors-and-check-ins.md). Sentry for errors is
-unchanged.
+unchanged. Record 032 is a local record that is not yet in the repository; this record stands on
+its own until it is.
 
 ## Context
 
 Record 032 chose Sentry cron monitors for missed and failed runs, sent from the job wrapper
-through `sentry-sdk`. The wrapper is a bash script on the host, and the backup on the data box has
-no Python at all. The jobs still need a watcher outside the boxes that notices a run that failed
-and a run that never happened.
+through `sentry-sdk`. The wrapper is a bash script on the host, and the data box runs no project
+code or Python packages. The jobs still need a watcher outside the boxes that notices a run that
+failed and a run that never happened.
 
 ## Options
 
@@ -39,5 +40,5 @@ DSN on the data box, and no monitor schedule to keep in step with the crontab fr
 The schedule of each check is typed into Healthchecks by hand and must match `infra/cron/`. The
 four fetches share one check, so a single source that stops running is not noticed while the
 others still ping. Splitting it later means new `HC_URL_FETCH_<SOURCE>` keys and a `--hc` change in
-`ingest.cron`. Sentry error capture from 032 still applies when it is built. To undo, point the
-two ping calls in `job.sh` at another service.
+`ingest.cron`. Sentry error capture from 032 still applies when it is built. To undo, point `ping()` in
+`job.sh` at another service.

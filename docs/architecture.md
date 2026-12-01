@@ -45,7 +45,7 @@ tags. Nothing else is open on data.
 
 | Droplet | RAM | Role | Runs |
 | --- | --- | --- | --- |
-| ingest | 512 MB | fetch | source fetch jobs and the flare fetch |
+| ingest | 1 GB | fetch | source fetch jobs and the flare fetch |
 | data | 1 GB | store | Postgres |
 | app | 1 GB | serve | dashboard and read API behind Caddy; flare alerts; the only Droplet exposing 443 |
 

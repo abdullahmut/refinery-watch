@@ -51,3 +51,7 @@ The fetching rules live in one file, and the tests swap the network for a mock t
 blocked host costs one run, not a retry storm. Text extraction from arbitrary sites will be
 rougher than trafilatura's. If the golden-set score shows noise from page boilerplate, revisit
 this record. To undo, replace the fetcher module. The adapters only call `get`.
+
+## Amendment, 2026-12-01
+
+The ingest Droplet moved from 512 MB to 1 GB (record 056). Fetch jobs keep their 192 MB limit.

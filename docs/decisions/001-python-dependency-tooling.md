@@ -34,3 +34,8 @@ bumping it is a manual change.
 
 The way out is cheap. `pyproject.toml` uses standard tables only. `uv export` writes a hashed
 requirements file that plain pip can install, so we could drop uv without touching the package.
+
+## Amendment, 2026-12-01
+
+The ingest Droplet moved from 512 MB to 1 GB (record 056). All three VMs now have 1 GB. They still
+never resolve dependencies: they pull an image built in CI from `uv.lock`.

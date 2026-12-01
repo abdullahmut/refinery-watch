@@ -33,3 +33,8 @@ are plain Ubuntu with Compose, moving to another provider means rewriting `infra
 cloud-init, Compose and the application stay as they are.
 
 We get no managed backups or failover. Backups and their off-box copy are our job.
+
+## Amendment, 2026-12-01
+
+The ingest Droplet moved from 512 MB to 1 GB (record 056), so all three VMs are now 1 GB. The 512 MB
+size is no longer used.

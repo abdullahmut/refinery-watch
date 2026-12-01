@@ -1,7 +1,7 @@
 # refinery-watch
 
-Tracks refinery outages from public news feeds, keeps a point-in-time history, and
-emails a sourced morning note at 06:00 Asia/Dubai.
+Tracks refinery outages from public news feeds, keeps a point-in-time history, scores satellite
+flaring at each plant, and emails a sourced morning note at 06:00 Asia/Dubai.
 
 ## What this is
 
@@ -21,8 +21,8 @@ It does not replace a commercial outage service. Its limits:
 - An append-only outage store in Postgres, with `outage_as_of(T)` queries.
 - Source adapters for the Hydrocarbon Processing RSS feeds, GDELT DOC and EIA weekly refinery
   utilisation. Each fetch checks robots.txt and a per-source status gate before it runs. As
-  seeded, only the HP and EIA jobs are cleared to run. GDELT and both flare sources (FIRMS and
-  Overpass) stay off until their robots status is checked by hand.
+  seeded, the HP, EIA and FIRMS jobs are cleared to run. GDELT and Overpass stay off until their
+  robots status is checked by hand.
 - The keyword pre-filter and refinery name matching.
 - Extraction: Claude Haiku reads each pre-filtered article and returns events as structured
   output. Each event is checked against the article text and the refinery list, then written,
@@ -34,27 +34,49 @@ It does not replace a commercial outage service. Its limits:
   023), so these figures are quoted here, not stored. Twelve articles is a small sample.
 - The morning note, lean version (record 058): new, ongoing and restarting outages with source
   links, the EIA utilisation line, and a two-sentence Claude Sonnet summary that may only use
-  numbers from SQL. Sent once per Dubai date through Resend. The app crontab runs it at 02:00
-  UTC, 06:00 in Dubai, with two retries.
-- `scripts/live-run.sh`: one local run from an empty database to a sent note.
-- The VIIRS flare signal, on synthetic data. The fetch code is tested against hand-made fixtures.
-  Flare alert sending through Resend is code only and has never been run.
-- Terraform for the three Droplets. Compose for the data Droplet.
-- Host cron files for each Droplet in `infra/cron/`, run through a wrapper with locks, time
-  limits and a Healthchecks ping per job ([060](docs/decisions/060-healthchecks-for-job-pings.md)).
-- A nightly Postgres dump, encrypted with age and uploaded to the backup bucket, and a restore
-  script that checks row counts against the dump. Tested on a local database only.
+  numbers from SQL. Sent once per Dubai date through Resend.
+- A flare line in the note. It names the plants whose flare score is above their own normal on
+  the latest complete UTC day, and says it is a signal, not an outage. It adds to no total and
+  gives the summary no fact. A day counts as complete once it has ended, 3 hours of FIRMS latency
+  have passed, and every plant row for it was scored after that. When the line shows, the footer
+  credits NASA FIRMS.
+- The live FIRMS fetch: VIIRS near-real-time (NRT) detections from NOAA-20 and NOAA-21, for the
+  last three UTC days, scored in SQL against each plant's own 90-day normal. S-NPP NRT ended on
+  2 Nov 2026, so S-NPP is used only for days before that. Footprints are circles round each
+  plant's point in the locations file (`flare footprints --circles`), because Overpass is off.
+  Flare alert emails are code only: they are in no crontab and have never been run.
+- A flare event study (`python -m refinery_watch.flare study`): FIRMS history round each
+  unplanned outage in the golden set, scored offline in Python and checked against the SQL score
+  by a parity test ([059](docs/decisions/059-flare-event-study-scores-offline.md)). It is built
+  and the run is pending, so it has no results. It needs `FIRMS_MAP_KEY`, `CONTACT_EMAIL` and
+  `REFINERY_LOCATIONS_CSV_PATH`, and no database:
+  `uv run --locked --env-file .env python -m refinery_watch.flare study --golden <golden_v0.json>`.
+  Results go to `docs/research/flare-event-study-results.md`, which git ignores. Method and
+  resume rules are in [docs/research/flare-lead-time.md](docs/research/flare-lead-time.md).
+- `scripts/live-run.sh`: one local run from an empty database to a sent note. With
+  `FIRMS_MAP_KEY` and a locations file set, it also writes circle footprints and fetches FIRMS. A
+  flare failure only warns.
+- Host cron files for each Droplet in `infra/cron/`, run through `infra/ops/job.sh` with locks,
+  time limits and a Healthchecks ping per job
+  ([060](docs/decisions/060-healthchecks-for-job-pings.md)). The note runs at 02:00 UTC, 06:00 in
+  Dubai, with retries at 02:20 and 03:00.
+- A nightly Postgres dump at 03:30 UTC, encrypted with age and uploaded to the backup bucket, and
+  a restore script that checks row counts against the dump's manifest. Tested on a local
+  database only.
 - A release workflow that builds the job image on a version tag and pushes it to GHCR, and
   `scripts/deploy.sh`, run on each Droplet, which pulls it by digest and records it for the jobs.
+- Terraform for the three Droplets, with ingest now sized at 1 GB, up from 512 MB. Compose for
+  the data Droplet.
 
-Nothing is deployed. The flare method has not been run on
-real FIRMS history, so it reports no hit rate or lead time. See
-[docs/research/flare-lead-time.md](docs/research/flare-lead-time.md).
+Nothing is deployed, and Terraform has not been applied, so the ingest resize is not live. The
+flare method has not been run on real FIRMS history, so it reports no hit rate or lead time.
 
 ## Specified but not built
 
 - The full note: tables by region and unit type, revision lines, the 30-day outlook, job health
   and spend lines.
+- The dashboard and its read API, and the Compose stacks for app and ingest.
+- Flare alerts on a schedule.
 - Error capture with Sentry.
 
 No regulator data is ingested yet. The `tceq_event` table exists and nothing writes to it.
@@ -84,8 +106,9 @@ only go forward ([014](docs/decisions/014-migrations-and-test-database.md)). Ter
 [docs/definitions.md](docs/definitions.md).
 
 **Flare signal.** FIRMS detections inside each plant's footprint are scored against that plant's own
-90-day normal. Footprints come from OpenStreetMap, with a flagged circle where none exists
-([037](docs/decisions/037-plant-footprints.md)). The store is separate
+90-day normal. A footprint is an OpenStreetMap outline or a flagged circle round the plant's
+point ([037](docs/decisions/037-plant-footprints.md)). While Overpass is off, every footprint is a
+circle. The store is separate
 ([036](docs/decisions/036-flare-signal-store.md)). Data choice and backfill are in
 [038](docs/decisions/038-firms-products-and-backfill.md), the score in
 [039](docs/decisions/039-flare-anomaly-score.md), alerts in
@@ -135,26 +158,21 @@ make down
 make golden-score ARGS="--live --yes"   # paid, at most 2.00 USD a run, loopback only
 make note-preview OUT=DIR               # the note with no model call, no send, no row
 make note-send                          # a real email to NOTE_RECIPIENTS
-bash scripts/live-run.sh                # up, migrate, seed, fetch, extract, send
+bash scripts/live-run.sh                # up, migrate, seed, fetch, flare, extract, send
 bash scripts/live-run.sh --check        # checks .env only
 ```
 
 `make golden-score` needs `GOLDEN_DATABASE_URL` (owner role on a loopback test database),
 `GOLDEN_PATH` and `GOLDEN_FIXTURES_DIR` in the shell. It has no default database.
 
-`scripts/live-run.sh` stops at the first failing step and names it. It refuses a `PG_HOST` that
-is not loopback, and it needs every key it lists, including a read-write token for the raw
-bucket.
-`FIRMS_MAP_KEY` is optional. With it, and a locations file at `REFINERY_LOCATIONS_CSV_PATH`, the run
-writes circle footprints and fetches FIRMS after EIA; without it, that step is skipped. A flare
-failure warns and the run goes on to the note.
-An unquoted ` #` starts a comment, and `--check` warns about every key that has one, inline
-comments included. Quote such values or put comments on their own line.
+`scripts/live-run.sh` makes paid model calls and sends a real email. It stops at the first
+failing step and names it. The keys it needs, the optional flare step and how it reads `.env` are
+in "Run it locally" in [docs/runbook.md](docs/runbook.md).
 
-Copy `.env.example` to `.env` before `make up`. It lists every key the code reads. Secrets are empty and defaults are
-filled in. The local stack needs `POSTGRES_PASSWORD`, `PG_OWNER_PASSWORD` and `PG_APP_PASSWORD`. The
-`OBJECT_STORE_BACKUP_*` keys and `BACKUP_AGE_RECIPIENT` are for the nightly backup and go only on
-the data Droplet. `HC_URL_*` are the Healthchecks ping URLs, one per job. `SENTRY_DSN` and
+Copy `.env.example` to `.env` before `make up`. It lists every key the code reads. Secrets are
+empty and defaults are filled in. The local stack needs `POSTGRES_PASSWORD`, `PG_OWNER_PASSWORD`
+and `PG_APP_PASSWORD`. `OBJECT_STORE_BUCKET_BACKUP`, the `OBJECT_STORE_BACKUP_*` keys and
+`BACKUP_AGE_RECIPIENT` are for the nightly backup and go only on the data Droplet. `HC_URL_*` are the Healthchecks ping URLs, one per job. `SENTRY_DSN` and
 `ALERT_EMAIL_TO` are for error capture, not built. Never commit `.env`.
 
 Every key `config.py` reads:
@@ -180,13 +198,16 @@ Every key `config.py` reads:
   validation, writes and the golden runner.
 - `src/refinery_watch/llm/` model client, prices and the spend cap.
 - `src/refinery_watch/note/` the morning note: queries, rendering, summary and send.
-- `src/refinery_watch/flare/` footprints, FIRMS fetch, score, alerts.
+- `src/refinery_watch/flare/` footprints, FIRMS fetch, score, alerts, the event study.
 - `src/refinery_watch/mail/` mail sender.
 - `src/refinery_watch/config.py` settings from the environment. `objects.py` S3 storage for raw
   documents. `dates.py` publication date handling. `terms.py` keyword lists.
 - `data/` source list and unit-to-product map.
 - `infra/terraform/`, `infra/cloud-init/`, `infra/compose/` the three Droplets.
-- `scripts/live-run.sh` the local live run.
+- `infra/cron/` one crontab per Droplet. `infra/ops/` the job wrapper, backup, restore and the
+  crontab install script.
+- `Dockerfile` and `.github/workflows/release.yml` the job image and its release.
+- `scripts/live-run.sh` the local live run. `scripts/deploy.sh` the deploy, run on each Droplet.
 - `tests/` mirrors `src/`. Tests marked `integration` need Postgres.
 - `docs/` architecture, definitions, runbook, research and decision records.
 
@@ -230,7 +251,7 @@ Flare, in `tests/db/test_flare_alert.py`:
   System (FIRMS), part of NASA's Earth Science Data and Information System (ESDIS). VIIRS 375 m active
   fire products VNP14IMGT (S-NPP, to 1 Nov 2026), VJ114IMGT (NOAA-20) and VJ214IMGT (NOAA-21,
   from 2 Nov 2026).
-- © OpenStreetMap contributors, https://www.openstreetmap.org/copyright. Data via the Overpass
-  API.
+- © OpenStreetMap contributors, https://www.openstreetmap.org/copyright. Plant outlines, when
+  fetched, come through the Overpass API.
 - GDELT Project, https://www.gdeltproject.org.
 - U.S. Energy Information Administration (EIA).

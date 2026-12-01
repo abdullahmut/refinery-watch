@@ -3,14 +3,12 @@
 ## Purpose
 
 refinery-watch keeps a point-in-time history of refinery outages and a satellite flare signal for
-a refined products desk. It reads public news feeds and EIA weekly data. The plan is to extract
-outage events with an LLM and send a sourced morning note. It is built to run unattended.
+a refined products desk. It reads public news feeds, EIA weekly data and NASA FIRMS, extracts
+outage events with an LLM and sends a sourced morning note. It is built to run unattended.
 
 No regulator data is ingested yet. The `tceq_event` table exists and nothing writes to it.
 
-This page describes the merged state: infra/terraform, infra/data-compose, feat/schema,
-feat/adapters, feat/flare-signal, then the docs branches, in that order. Nothing is deployed. No
-live data is loaded.
+Nothing is deployed, and Terraform has not been applied.
 
 ## Status
 
@@ -18,14 +16,18 @@ Built:
 
 - Postgres schema and migrations, with the append-only outage store and `outage_as_of`.
 - Seed loaders for sources and refineries.
-- Source adapters: Hydrocarbon Processing RSS, GDELT DOC, EIA weekly utilisation. As seeded, only
-  the HP and EIA jobs are cleared to run. GDELT, FIRMS and Overpass stay off until their robots status is checked
-  by hand and set to a clear allow.
+- Source adapters: Hydrocarbon Processing RSS, GDELT DOC, EIA weekly utilisation. As seeded, the
+  HP, EIA and FIRMS jobs are cleared to run. GDELT and Overpass stay off until their robots status
+  is checked by hand and set to a clear allow.
 - The keyword pre-filter and refinery name matching.
 - LLM extraction with the spend cap, and the morning note and its email (record 058).
-- The flare signal, tested on synthetic data and hand-made fixtures. Flare alert sending through
-  Resend is code only and has never been run.
-- Terraform and cloud-init for three Droplets. Compose for the data Droplet.
+- The flare signal: the live FIRMS fetch of VIIRS NRT from NOAA-20 and NOAA-21, circle footprints
+  from the locations file while Overpass is off, the score in SQL, and one flare line in the note
+  for the latest complete UTC day. Tested on synthetic data and hand-made fixtures. Flare alert
+  sending through Resend is code only, in no crontab, and has never been run.
+- The flare event study, run on the laptop with no database
+  ([059](decisions/059-flare-event-study-scores-offline.md)). The run is pending.
+- Terraform and cloud-init for three Droplets, with ingest at 1 GB. Compose for the data Droplet.
 - Host cron, one file per Droplet in `infra/cron/`: ingest runs the fetches, app runs extraction
   and the note, data runs the nightly backup (records 030 and 031). Each job runs through
   `infra/ops/job.sh` with a lock, a time limit and a Healthchecks ping
@@ -37,6 +39,10 @@ Built:
 
 Specified, not built:
 
+- The full note: tables by region and unit type, revision lines, the 30-day outlook, job health
+  and spend lines.
+- The dashboard and its read API, and the Compose stacks for app and ingest.
+- Flare alerts on a schedule.
 - Error capture with Sentry.
 
 ## Droplets
@@ -89,17 +95,18 @@ No object store container runs on any Droplet.
 | Where | Container | Limit |
 | --- | --- | --- |
 | data | postgres | 384 MB |
-| ingest | one job at a time, flare fetch | 192 MB, specified, not set in Compose |
-| app | flare alert job | 128 MB, specified, not set in Compose |
+| ingest | one job at a time: the fetches and the flare fetch | 192 MB, set by `infra/ops/in-image.sh` |
+| app | extraction, the note | 256 MB each, set by `infra/ops/in-image.sh` |
+| app | flare alert job | 128 MB, specified; the job is not scheduled |
 
 Postgres is tuned to fit its limit: `shared_buffers` 96 MB, `max_connections` 20, no parallel
-workers. About 640 MB of the data Droplet is left for the OS and Docker. Limits for the other
-containers are not set yet. Each container's cost is written next to its Compose file when the
-stack is written.
+workers. About 640 MB of the data Droplet is left for the OS and Docker. Each cron job's limit is
+set in its crontab line. Limits for long-running services on app and ingest are set when those
+stacks are written.
 
 ## Data flow
 
-Steps 1 to 4 are built, and the HP and EIA jobs are cleared to run as seeded. Steps 5 to 10 are specified.
+Steps 1 to 9 are built. Step 10 is specified.
 
 1. Fetch from public news feeds; regulator feeds are not built. Respect robots.txt and rate limits, send a plain
    User-Agent with a contact email, back off on 429 and 5xx, never evade a block. A source row with
@@ -157,5 +164,5 @@ Method and limits: [flare-lead-time.md](research/flare-lead-time.md).
 - What the 06:00 note does if the cap is already spent.
 - Whether the deploy also checks tag signatures and runs a health check. A draft record exists
   off this lineage and is not settled here.
-- Memory limits on app and ingest, beyond the two jobs above. Where to set them is open.
+- Memory limits for long-running services on app and ingest, once those stacks are written.
 - The open decisions listed in [docs/definitions.md](definitions.md).

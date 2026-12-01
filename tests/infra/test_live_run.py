@@ -77,6 +77,30 @@ def test_a_remote_database_host_is_refused(tmp_path: Path) -> None:
     assert "PG_HOST must be 127.0.0.1" in result.stderr
 
 
+def test_an_unquoted_hash_is_named_by_key_and_never_shows_the_value(tmp_path: Path) -> None:
+    result = check(
+        full_env(
+            tmp_path,
+            EIA_API_KEY=f"{SECRET} #tail-{SECRET}",
+            RESEND_API_KEY=f'"{SECRET} #quoted"',
+        )
+    )
+    assert result.returncode == 0, result.stderr
+    assert (
+        "WARN: EIA_API_KEY has an unquoted ' #'; everything after it is read as a comment."
+        " Quote the value." in result.stderr
+    )
+    assert "RESEND_API_KEY" not in result.stderr
+    assert "WARN" not in result.stdout
+    assert SECRET not in result.stdout + result.stderr
+    assert "tail-" not in result.stdout + result.stderr
+
+
+def test_no_warning_without_an_unquoted_hash(tmp_path: Path) -> None:
+    result = check(full_env(tmp_path))
+    assert "WARN" not in result.stdout + result.stderr
+
+
 def test_a_missing_env_file_names_the_first_step(tmp_path: Path) -> None:
     result = check(tmp_path / "absent")
     assert result.returncode == 2

@@ -28,6 +28,9 @@ step() {
 
 PROTECTED='^(PATH|BASH_ENV|ENV|HOME|SHELL|IFS|PS4|CDPATH|SHELLOPTS|BASHOPTS|LD_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|UV_[A-Z0-9_]*|VIRTUAL_ENV)$'
 
+# Keys whose unquoted value held " #", so the rest was dropped as a comment.
+CUT_KEYS=()
+
 REQUIRED=(
   POSTGRES_PASSWORD PG_HOST PG_OWNER_PASSWORD PG_APP_PASSWORD
   CONTACT_EMAIL EIA_API_KEY REFINERIES_CSV_PATH
@@ -60,6 +63,7 @@ load_env() {
       value="${BASH_REMATCH[1]}"
     else
       # Unquoted: " #" starts a comment. Quote a value that contains " #".
+      if [[ "$value" =~ [[:space:]]# ]]; then CUT_KEYS+=("$key"); fi
       value="${value%%[[:space:]]#*}"
       value="${value%"${value##*[![:space:]]}"}"
     fi
@@ -69,6 +73,9 @@ load_env() {
 
 check_env() {
   local missing=() name
+  for name in ${CUT_KEYS[@]+"${CUT_KEYS[@]}"}; do
+    echo "live-run: WARN: $name has an unquoted ' #'; everything after it is read as a comment. Quote the value." >&2
+  done
   for name in "${REQUIRED[@]}"; do
     [ -n "${!name:-}" ] || missing+=("$name")
   done

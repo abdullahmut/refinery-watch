@@ -132,12 +132,12 @@ exit 0
 """
 
 
-def fake_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+def fake_repo(tmp_path: Path, **over: str) -> tuple[Path, Path, dict[str, str]]:
     """A copy of the script in an empty repo, with make, uv and docker stubbed on PATH."""
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     shutil.copy(SCRIPT, repo / "scripts" / "live-run.sh")
-    shutil.copy(full_env(tmp_path), repo / ".env")
+    shutil.copy(full_env(tmp_path, **over), repo / ".env")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name in ("make", "uv", "docker"):
@@ -146,7 +146,8 @@ def fake_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
         stub.chmod(0o755)
     log = tmp_path / "calls.log"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PG_", "OBJECT_STORE"))}
-    env.pop("ENV_FILE", None)
+    for name in ("ENV_FILE", "FIRMS_MAP_KEY", "REFINERY_LOCATIONS_CSV_PATH"):
+        env.pop(name, None)
     env["STUB_LOG"] = log.as_posix()
     env["STUB_BIN"] = bin_dir.as_posix()
     return repo, log, env
@@ -170,12 +171,19 @@ def calls(log: Path) -> list[str]:
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
+def made(log: Path) -> list[str]:
+    return [
+        c.split("refinery_watch.", 1)[1].replace(".", " ", 1)
+        for c in calls(log)
+        if c.startswith("uv ")
+    ]
+
+
 def test_every_step_runs_in_order_when_all_pass(tmp_path: Path) -> None:
     repo, log, env = fake_repo(tmp_path)
     result = run_full(repo, env)
     assert result.returncode == 0, result.stderr
-    made = [c for c in calls(log) if c.startswith("uv ")]
-    assert [c.split("refinery_watch.", 1)[1].replace(".", " ", 1) for c in made] == [
+    assert made(log) == [
         "db migrate",
         "db seed sources",
         "db seed refineries",
@@ -237,3 +245,70 @@ def test_inline_comments_export_and_protected_keys(tmp_path: Path) -> None:
     assert sender == "Notes <notes@example.test>"
     assert path_value != "/nowhere"
     assert "PATH in" in out.stderr
+
+
+FIRMS_KEY = "f1rmsk3yvalue0123456789abc"
+
+
+def locations(tmp_path: Path) -> str:
+    path = tmp_path / "locations.csv"
+    path.write_text("refinery_id,lat,lon,radius_m,osm_ref,source_url,verified\n", encoding="utf-8")
+    return path.as_posix()
+
+
+@pytest.mark.parametrize("value", ["-", ""])
+def test_without_a_firms_key_the_flare_fetch_is_skipped_and_the_run_goes_on(
+    tmp_path: Path, value: str
+) -> None:
+    repo, log, env = fake_repo(
+        tmp_path, FIRMS_MAP_KEY=value, REFINERY_LOCATIONS_CSV_PATH=locations(tmp_path)
+    )
+    result = run_full(repo, env)
+    assert result.returncode == 0, result.stderr
+    assert "skip: FIRMS_MAP_KEY is not set, flare fetch skipped" in result.stdout
+    assert not any(c.startswith("flare") for c in made(log))
+    assert made(log)[-2:] == ["extract run", "note send"]
+
+
+def test_with_a_firms_key_circles_then_fetch_run_after_eia(tmp_path: Path) -> None:
+    repo, log, env = fake_repo(
+        tmp_path, FIRMS_MAP_KEY=FIRMS_KEY, REFINERY_LOCATIONS_CSV_PATH=locations(tmp_path)
+    )
+    result = run_full(repo, env)
+    assert result.returncode == 0, result.stderr
+    assert made(log)[5:] == [
+        "sources eia_wpsr",
+        "flare footprints --circles",
+        "flare fetch",
+        "extract run",
+        "note send",
+    ]
+    assert "skip:" not in result.stdout
+    assert FIRMS_KEY not in result.stdout + result.stderr
+    assert SECRET not in result.stdout + result.stderr
+
+
+def test_a_failed_flare_fetch_warns_and_the_note_still_runs(tmp_path: Path) -> None:
+    repo, log, env = fake_repo(
+        tmp_path, FIRMS_MAP_KEY=FIRMS_KEY, REFINERY_LOCATIONS_CSV_PATH=locations(tmp_path)
+    )
+    env["STUB_FAIL"] = "flare fetch"
+    result = run_full(repo, env)
+    assert result.returncode == 0, result.stderr
+    assert "WARN: flare fetch failed (exit 7)" in result.stderr
+    assert made(log)[-2:] == ["extract run", "note send"]
+    assert FIRMS_KEY not in result.stdout + result.stderr
+
+
+def test_a_firms_key_without_a_locations_file_skips_the_flare_fetch(tmp_path: Path) -> None:
+    repo, log, env = fake_repo(tmp_path, FIRMS_MAP_KEY=FIRMS_KEY)
+    result = run_full(repo, env)
+    assert result.returncode == 0, result.stderr
+    assert "skip: REFINERY_LOCATIONS_CSV_PATH is not a file" in result.stdout
+    assert not any(c.startswith("flare") for c in made(log))
+
+
+def test_the_firms_key_is_not_required_by_the_check(tmp_path: Path) -> None:
+    result = check(full_env(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert "FIRMS_MAP_KEY" not in result.stderr

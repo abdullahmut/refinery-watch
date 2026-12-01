@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Full local live run: Postgres up, migrate, seed, fetch HP and EIA, extract, build and send the
-# note to NOTE_RECIPIENTS. Stops at the first failing step and names it.
+# Full local live run: Postgres up, migrate, seed, fetch HP and EIA, fetch FIRMS when
+# FIRMS_MAP_KEY is set, extract, build and send the note to NOTE_RECIPIENTS. Stops at the first
+# failing step and names it; a flare failure only warns.
 #   bash scripts/live-run.sh           the run
 #   bash scripts/live-run.sh --check   checks the env file only
 # Reads .env at the repo root, or ENV_FILE. Values are never printed.
@@ -118,6 +119,28 @@ check_port() {
 
 uvr() { uv run --locked "$@"; }
 
+# Optional. FIRMS_MAP_KEY is not a required key: without it the flare fetch is skipped. A flare
+# failure warns and the run goes on, so the signal never stops the note.
+flare_fetch() {
+  if [ -z "${FIRMS_MAP_KEY:-}" ]; then
+    echo "skip: FIRMS_MAP_KEY is not set, flare fetch skipped"
+    return 0
+  fi
+  if [ -z "${REFINERY_LOCATIONS_CSV_PATH:-}" ] || [ ! -f "$REFINERY_LOCATIONS_CSV_PATH" ]; then
+    echo "skip: REFINERY_LOCATIONS_CSV_PATH is not a file, flare fetch skipped"
+    return 0
+  fi
+  local rc=0
+  uvr python -m refinery_watch.flare footprints --circles || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    uvr python -m refinery_watch.flare fetch || rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "live-run: WARN: flare fetch failed (exit $rc); the note goes on without new flare data" >&2
+  fi
+  return 0
+}
+
 step "load and check $ENV_FILE" load_env
 step "check required settings" check_env
 if [ "${1:-}" = "--check" ]; then
@@ -133,6 +156,7 @@ step "seed refineries" uvr python -m refinery_watch.db.seed refineries
 step "fetch hp_news" uvr python -m refinery_watch.sources hp_news
 step "fetch hp_refining" uvr python -m refinery_watch.sources hp_refining
 step "fetch eia_wpsr" uvr python -m refinery_watch.sources eia_wpsr
+step "fetch nasa_firms (flare signal)" flare_fetch
 step "extract" uvr python -m refinery_watch.extract run
 step "build and send the note" uvr python -m refinery_watch.note send
 STEP="done"

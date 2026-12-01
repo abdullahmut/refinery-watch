@@ -141,6 +141,9 @@ bash scripts/live-run.sh --check        # checks .env only
 `scripts/live-run.sh` stops at the first failing step and names it. It refuses a `PG_HOST` that
 is not loopback, and it needs every key it lists, including a read-write token for the raw
 bucket.
+`FIRMS_MAP_KEY` is optional. With it, and a locations file at `REFINERY_LOCATIONS_CSV_PATH`, the run
+writes circle footprints and fetches FIRMS after EIA; without it, that step is skipped. A flare
+failure warns and the run goes on to the note.
 An unquoted ` #` starts a comment, and `--check` warns about every key that has one, inline
 comments included. Quote such values or put comments on their own line.
 

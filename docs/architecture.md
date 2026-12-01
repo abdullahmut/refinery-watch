@@ -22,6 +22,7 @@ Built:
   the HP and EIA jobs are cleared to run. GDELT, FIRMS and Overpass stay off until their robots status is checked
   by hand and set to a clear allow.
 - The keyword pre-filter and refinery name matching.
+- LLM extraction with the spend cap, and the morning note and its email (record 058).
 - The flare signal, tested on synthetic data and hand-made fixtures. Flare alert sending through
   Resend is code only and has never been run.
 - Terraform and cloud-init for three Droplets. Compose for the data Droplet.
@@ -33,8 +34,6 @@ Built:
 
 Specified, not built:
 
-- LLM extraction and the spend cap.
-- The morning note and its email.
 - Error capture with Sentry.
 - Deploy, which also installs the crontab and the image the jobs run.
 
@@ -152,7 +151,6 @@ Method and limits: [flare-lead-time.md](research/flare-lead-time.md).
 
 ## Undecided
 
-- Which service sends the note, and what its idempotency rule is.
 - Whether the spend cap day runs on UTC or Asia/Dubai.
 - What the 06:00 note does if the cap is already spent.
 - How deploys reach the VMs. A draft record exists off this lineage and is not settled here.

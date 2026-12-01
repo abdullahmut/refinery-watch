@@ -4,7 +4,7 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import httpx
@@ -188,9 +188,10 @@ def test_one_flags_before_the_news_one_after_and_one_never(tmp_path: Path) -> No
 
 def test_a_flag_on_a_quiet_day_is_a_false_alarm(tmp_path: Path) -> None:
     _results, quiet, _tally, _calls = run(tmp_path, FakeFirms())
-    # 64 scored days a plant; R9001 and R9003 lose 11 near their start, R9002 loses 11 + 15.
+    # Each plant has 60 days with a full baseline before its event window. R9002 loses the
+    # 15 within a week of its golden restart.
     assert quiet.plants == 3
-    assert quiet.quiet_plant_days == 53 + 38 + 53
+    assert quiet.quiet_plant_days == 60 + 45 + 60
     # R9001 on 1 May. R9002 on 22 May is within a week of a golden restart, so not quiet.
     assert quiet.false_alarms == 1
 
@@ -203,9 +204,16 @@ def test_results_table_states_the_sample(tmp_path: Path) -> None:
     cfg = study.StudyConfig(tmp_path, out, Decimal("3.50"), 1, "signal", NOW.date(), NOW)
     text = study.render(results, quiet, tally, progress, golden, cfg)
     assert "Sample: 3 golden unplanned events with a known start date (of 5" in text
-    assert "| t001#1 | R9001 | CDU | 2026-06-10 | done | 34 | yes | 2026-06-10 |" in text
-    assert "| -49.3 | yes |" in text
-    assert "| 28.5 |" in text
+    assert (
+        "| t001#1 | R9001 | CDU | 2026-06-10 | done | 34 | 34/0/0 | yes | 2026-06-10 10:42 |"
+        " 7.86 | -49.3 | 2026-06-10 10:42 | -49.3 | 2026-06-12 12:00 |"
+    ) in text
+    assert "| 28.5 | 2026-07-02 16:30 | 28.5 |" in text
+    assert "| no | - | - | - | - | - |" in text
+    assert "First flag, day -3 to +3 (UTC)" in text
+    assert "Lead or lag (h), day -30 to +3" in text
+    assert "near-real-time (NRT) is used where it has not" in text
+    assert "Retries the fetcher makes after a 429 or 5xx reply are not counted" in text
     assert "Flagged quiet plant-days (false alarms): 1." in text
 
 
@@ -308,7 +316,7 @@ def test_a_day_needs_both_satellites_and_prefers_sp() -> None:
     data.add(FetchPlan("NOAA20", "NRT", box, day, 1), [nrt])
     data.add(FetchPlan("NOAA20", "SP", box, day, 1), [sp])
     figures = study.day_figures(data, [day])
-    assert figures[day] == study.DayFigures(1, Decimal("4"), when)
+    assert figures[day] == study.DayFigures(1, Decimal("4.00"), when, ("NOAA20:SP", "SNPP:NRT"))
 
 
 def test_replies_are_written_atomically_and_named_without_the_key(tmp_path: Path) -> None:
@@ -418,10 +426,225 @@ def test_it_refuses_to_overwrite_the_method_document(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env(monkeypatch, tmp_path)
-    for name in ("flare-lead-time.md", "flare-lead-time-results.md"):
+    for name in (
+        "flare-lead-time.md",
+        "flare-lead-time-results.md",
+        "FLARE-LEAD-TIME.MD",
+        "Flare-Lead-Time-Results.md",
+    ):
         assert study.main(["--out", str(tmp_path / name)]) == study.USAGE
+    (tmp_path / "sub").mkdir()
+    sneaky = tmp_path / "sub" / ".." / "flare-lead-time.md"
+    assert study.main(["--out", str(sneaky)]) == study.USAGE
 
 
-def test_default_paths_are_outside_the_tests(tmp_path: Path) -> None:
+def test_default_paths_are_the_ignored_results_file_and_a_home_folder() -> None:
     assert Path("docs/research/flare-event-study-results.md") == study.DEFAULT_OUT
     assert study.default_state_dir().parts[-2:] == (".refinery-watch", "flare-study")
+
+
+def scored(day: date, z: float | None, n: int = 1, **over: object) -> study.ScoredDay:
+    fields: dict[str, object] = {
+        "day": day,
+        "n_detections": n,
+        "frp_sum_mw": Decimal("5"),
+        "x": 1.0,
+        "baseline_median": 0.0,
+        "baseline_mad": 0.0,
+        "baseline_days": 90,
+        "z": z,
+        "available_at": datetime(day.year, day.month, day.day, 10, 0, tzinfo=UTC),
+        "products": ("NOAA20:SP", "SNPP:SP"),
+    }
+    fields.update(over)
+    return study.ScoredDay(**fields)  # type: ignore[arg-type]
+
+
+START = date(2026, 6, 10)
+EVENT = study.StudyEvent(
+    "e#1", "R9001", "CDU", START, datetime(2026, 6, 12, 12, 0, tzinfo=UTC), ("e",)
+)
+
+
+def test_both_first_flags_are_reported() -> None:
+    days = [
+        scored(START - timedelta(days=20), 6.0),
+        scored(START, 6.0, products=("NOAA20:NRT", "SNPP:SP")),
+        scored(START + timedelta(days=1), 0.1, products=("NOAA20:NRT", "SNPP:NRT")),
+    ]
+    r = study.event_result(EVENT, days, Decimal("3.50"), 1)
+    assert r.first_flag is not None and r.first_flag.day == START - timedelta(days=20)
+    assert r.first_flag_near is not None and r.first_flag_near.day == START
+    assert r.lead_hours == pytest.approx(-20 * 24 - 50)
+    assert r.lead_near_hours == pytest.approx(-50)
+    assert (r.sp_days, r.nrt_days, r.mixed_days) == (1, 1, 1)
+
+
+def test_a_flag_far_from_the_start_is_not_a_near_flag() -> None:
+    r = study.event_result(EVENT, [scored(START - timedelta(days=10), 9.0)], Decimal("3.5"), 1)
+    assert r.flagged
+    assert r.first_flag_near is None
+    assert r.lead_near_hours is None
+
+
+def test_quiet_days_need_a_full_baseline_and_lie_outside_every_window() -> None:
+    days = [
+        scored(START - timedelta(days=50), 9.0),  # quiet, flagged
+        scored(START - timedelta(days=49), 9.0, baseline_days=89),  # a gap in its baseline
+        scored(START - timedelta(days=48), 0.0),  # quiet, not flagged
+        scored(START - timedelta(days=20), 9.0),  # inside the window, more than 7 days out
+        scored(START + timedelta(days=3), 9.0),  # last window day
+    ]
+    tally = study.quiet_tally(
+        {"R9001": days}, [EVENT], {"R9001": frozenset({START})}, Decimal(3), 1
+    )
+    assert (tally.quiet_plant_days, tally.false_alarms) == (2, 1)
+
+
+def test_the_last_two_days_are_never_fetched() -> None:
+    today = START + timedelta(days=2)
+    days = study.plant_days([EVENT], today)
+    assert days[-1] == today - timedelta(days=study.FRESH_DAYS)
+    assert days[0] == START - timedelta(days=30 + study.QUIET_SPAN_DAYS + study.BASELINE_DAYS)
+
+
+class HugeFirms(FakeFirms):
+    """Gives R9003 a detection whose FRP the database could not hold."""
+
+    def area(self, plan: FetchPlan) -> bytes:
+        body = super().area(plan)
+        lat, lon = PLANTS["R9003"]
+        if plan.box.bbox.contains(lat, lon) and plan.satellite == "NOAA20":
+            day = plan.start
+            row = f"{lat},{lon},330.5,0.39,0.36,{day},0100,N20,VIIRS,n,2.0,295.1,10000000.00,N\n"
+            return body + row.encode()
+        return body
+
+
+def test_frp_too_large_for_the_database_fails_the_request_uncached(tmp_path: Path) -> None:
+    client = HugeFirms()
+    results, _quiet, tally, _calls = run(tmp_path, client)
+    assert by_plant(results)["R9003"].status == "incomplete"
+    assert by_plant(results)["R9001"].status == "done"
+    assert any("FRP of 10000000 MW or more" in n for n in tally.notes)
+    cached = {p.name for p in (tmp_path / "state" / "firms").iterdir()}
+    noaa20_r9003 = [c for c in client.calls if c.startswith("VIIRS_NOAA20") and "_103." in c]
+    assert noaa20_r9003
+    assert not set(noaa20_r9003) & cached
+
+
+def test_an_arithmetic_error_is_a_failed_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(value: Decimal) -> Decimal:
+        raise InvalidOperation
+
+    monkeypatch.setattr(study, "quantize_frp", broken)
+    results, _quiet, tally, _calls = run(tmp_path, FakeFirms())
+    found = by_plant(results)
+    assert found["R9001"].status == "incomplete"  # its fires hit the broken rounding
+    assert found["R9003"].status == "done"  # no fires, so nothing to round
+    assert any("InvalidOperation" in n for n in tally.notes)
+
+
+def test_a_new_score_version_scores_saved_plants_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    first = FakeFirms()
+    run(tmp_path, first)
+    monkeypatch.setattr(study, "SCORE_VERSION", "next")
+    second = FakeFirms()
+    with caplog.at_level("INFO", logger="refinery_watch.flare"):
+        _results, _quiet, tally, _calls = run(tmp_path, second)
+    assert second.calls == []
+    assert tally.cached == len(first.calls)
+    assert "finished in an earlier run" not in caplog.text
+
+
+def test_frp_and_coordinates_are_rounded_as_the_database_rounds_them() -> None:
+    box = QueryBox(BBox(-95.1, 29.7, -94.9, 29.8), ("R9001",))
+    day = date(2026, 3, 1)
+    when = datetime(2026, 3, 1, 7, 0, tzinfo=UTC)
+    data = study.PlantData()
+    data.add(FetchPlan("SNPP", "NRT", box, day, 1), [])
+    data.add(
+        FetchPlan("NOAA20", "NRT", box, day, 1),
+        [
+            Detection(29.700004, -95.0, when, Decimal("4.125"), "n", "N"),
+            Detection(29.700001, -95.0, when, Decimal("9.99"), "n", "N"),  # same row once rounded
+        ],
+    )
+    figures = study.day_figures(data, [day])
+    assert figures[day].n_detections == 1
+    assert figures[day].frp_sum_mw == Decimal("4.13")
+    assert figures[day].products == ("NOAA20:NRT", "SNPP:NRT")
+
+
+def test_help_lists_the_study_command(capsys: pytest.CaptureFixture[str]) -> None:
+    assert flare_main(["--help"]) == 0
+    assert "study" in capsys.readouterr().out
+
+
+class FakeTime:
+    """Stands in for the time module inside flare.study, so no test waits."""
+
+    def __init__(self) -> None:
+        self.clock = Clock()
+
+    def monotonic(self) -> float:
+        return self.clock.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        self.clock.sleep(seconds)
+
+
+def firms_transport(seen: list[str]) -> httpx.MockTransport:
+    """Answers robots, availability and area paths the way FIRMS lays them out."""
+    fake = FakeFirms()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        seen.append(path)
+        if path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /api/\nCrawl-delay: 1\n")
+        parts = path.split("/")
+        if parts[2] == "data_availability":
+            assert parts[4] == KEY
+            return httpx.Response(200, content=fake.availability())
+        _, _api, _area, _csv, key, source, corners, days, start = parts
+        assert key == KEY
+        _viirs, satellite, product = source.split("_")
+        west, south, east, north = (float(c) for c in corners.split(","))
+        plan = FetchPlan(
+            satellite,  # type: ignore[arg-type]
+            product,  # type: ignore[arg-type]
+            QueryBox(BBox(west, south, east, north), ()),
+            date.fromisoformat(start),
+            int(days),
+        )
+        return httpx.Response(200, content=fake.area(plan))
+
+    return httpx.MockTransport(handler)
+
+
+def test_the_cli_runs_end_to_end_through_the_fetcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env(monkeypatch, tmp_path)
+    monkeypatch.setattr(study, "time", FakeTime())
+    seen: list[str] = []
+    out = tmp_path / "results.md"
+    code = flare_main(
+        ["study", "--state-dir", str(tmp_path / "state"), "--out", str(out)],
+        transport=firms_transport(seen),
+        resolve=lambda host: ["93.184.216.34"],
+        now=lambda: NOW,
+    )
+    assert code == study.OK
+    text = out.read_text(encoding="utf-8")
+    assert "| t001#1 | R9001 | CDU | 2026-06-10 | done |" in text
+    assert "| -49.3 |" in text
+    assert "Flagged quiet plant-days (false alarms): 1." in text
+    assert any(p.startswith("/api/area/csv/") for p in seen)
+    printed = capsys.readouterr()
+    assert KEY not in printed.out + printed.err + text

@@ -146,6 +146,12 @@ def _parser() -> argparse.ArgumentParser:
     res = sub.add_parser("research")
     res.add_argument("--as-of", dest="as_of", type=_instant)
     res.add_argument("--out", type=Path, required=True)
+    # Listed for --help only. main() hands `study` to flare.study before this parser runs.
+    sub.add_parser(
+        "study",
+        add_help=False,
+        help="event study over the golden set, no database; study --help for options",
+    )
     return parser
 
 

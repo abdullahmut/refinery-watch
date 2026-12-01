@@ -14,10 +14,10 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Final, Literal, Protocol
 
@@ -85,7 +85,15 @@ RATE_WINDOW_S: Final = 600.0
 RATE_MAX: Final = 500  # a tenth of the FIRMS limit of 5000 transactions per 10 minutes
 MIN_GAP_S: Final = 1.0  # FIRMS crawl delay, data/sources.csv
 GRID_EPOCH: Final = date(2012, 1, 1)
-PROGRESS_VERSION: Final = 1
+QUIET_SPAN_DAYS: Final = 60  # days before each window fetched for the false alarm count
+FRESH_DAYS: Final = 2  # the last days FIRMS may still be filling; never fetched or cached
+MAX_FRP_MW: Final = Decimal("10000000")  # flare_detection.frp_mw is numeric(9,2)
+FRP_STEP: Final = Decimal("0.01")
+COORD_STEP: Final = Decimal("0.00001")  # latitude and longitude are numeric(8,5)
+# The SQL score this file repeats: r0009 and r0012. Bump it with any change to the score, so
+# saved progress is scored again. Decision record 059.
+SCORE_VERSION: Final = "r0012-1"
+PROGRESS_VERSION: Final = 2
 DEFAULT_OUT: Final = Path("docs/research/flare-event-study-results.md")
 GUARDED_NAMES: Final = frozenset({"flare-lead-time.md", "flare-lead-time-results.md"})
 OK, FAILED, USAGE = 0, 1, 2
@@ -195,12 +203,15 @@ def circle_footprint(location: Location) -> Footprint:
 
 
 def plant_days(events: Iterable[StudyEvent], today: date) -> list[date]:
-    """Each event's window plus the 90 days its first day is scored against. Before today."""
+    """Each event's window, QUIET_SPAN_DAYS before it, and 90 baseline days before those.
+
+    Stops FRESH_DAYS before today, as FIRMS may still add detections to those days.
+    """
     days: set[date] = set()
     for event in events:
         first, last = event.window
-        day = first - timedelta(days=BASELINE_DAYS)
-        while day <= min(last, today - timedelta(days=1)):
+        day = first - timedelta(days=QUIET_SPAN_DAYS + BASELINE_DAYS)
+        while day <= min(last, today - timedelta(days=FRESH_DAYS)):
             days.add(day)
             day += timedelta(days=1)
     return sorted(days)
@@ -331,6 +342,7 @@ class ScoredDay:
     baseline_days: int
     z: float | None
     available_at: datetime
+    products: tuple[str, ...]  # as flare_day.products, e.g. ("NOAA20:SP", "SNPP:SP")
 
     def to_json(self) -> list[Any]:
         return [
@@ -343,6 +355,7 @@ class ScoredDay:
             self.baseline_days,
             self.z,
             self.available_at.isoformat(),
+            list(self.products),
         ]
 
     @staticmethod
@@ -357,6 +370,7 @@ class ScoredDay:
             int(raw[6]),
             None if raw[7] is None else float(raw[7]),
             datetime.fromisoformat(raw[8]),
+            tuple(str(p) for p in raw[9]),
         )
 
 
@@ -402,9 +416,20 @@ class DayFigures:
     n_detections: int
     frp_sum_mw: Decimal
     last_acquired_at: datetime | None
+    products: tuple[str, ...] = ()
 
 
-DetectionKey = tuple[Satellite, Product, datetime, float, float]
+DetectionKey = tuple[Satellite, Product, datetime, Decimal, Decimal]
+
+
+def quantize_frp(value: Decimal) -> Decimal:
+    """Rounded as numeric(9,2) rounds it: half away from zero."""
+    return value.quantize(FRP_STEP, rounding=ROUND_HALF_UP)
+
+
+def quantize_coord(value: float) -> Decimal:
+    """Rounded as numeric(8,5) rounds it."""
+    return Decimal(repr(value)).quantize(COORD_STEP, rounding=ROUND_HALF_UP)
 
 
 @dataclass(slots=True)
@@ -418,8 +443,10 @@ class PlantData:
         for day in plan.days():
             self.coverage.setdefault((day, plan.satellite), set()).add(plan.product)
         for d in hits:
-            key = (plan.satellite, plan.product, d.acquired_at, d.lat, d.lon)
-            self.detections.setdefault(key, d)  # ON CONFLICT DO NOTHING keeps the first
+            lat, lon = quantize_coord(d.lat), quantize_coord(d.lon)
+            key = (plan.satellite, plan.product, d.acquired_at, lat, lon)
+            stored = replace(d, frp_mw=quantize_frp(d.frp_mw))
+            self.detections.setdefault(key, stored)  # ON CONFLICT DO NOTHING keeps the first
 
 
 def day_figures(data: PlantData, days: Iterable[date]) -> dict[date, DayFigures]:
@@ -441,6 +468,7 @@ def day_figures(data: PlantData, days: Iterable[date]) -> dict[date, DayFigures]
             len(found),
             sum((d.frp_mw for d in found), Decimal(0)),
             max((d.acquired_at for d in found), default=None),
+            tuple(f"{s}:{p}" for s, p in sorted(chosen)),
         )
     return out
 
@@ -472,7 +500,18 @@ def score_days(figures: Mapping[date, DayFigures], now: datetime) -> list[Scored
         end_of_day = datetime.combine(day + timedelta(days=1), dtime(0), tzinfo=UTC)
         available = min(now, (f.last_acquired_at or end_of_day) + BACKFILL_LATENCY)
         out.append(
-            ScoredDay(day, f.n_detections, f.frp_sum_mw, x, median, mad, len(window), z, available)
+            ScoredDay(
+                day,
+                f.n_detections,
+                f.frp_sum_mw,
+                x,
+                median,
+                mad,
+                len(window),
+                z,
+                available,
+                f.products,
+            )
         )
         xs[day] = x
     return out
@@ -485,21 +524,34 @@ def is_flagged(day: ScoredDay, z_min: Decimal, min_detections: int) -> bool:
 # Results
 
 
+def _hours(flag: ScoredDay | None, news: datetime) -> float | None:
+    """Flag time minus news time. Negative means the flag came first."""
+    return None if flag is None else (flag.available_at - news).total_seconds() / 3600.0
+
+
 @dataclass(frozen=True, slots=True)
 class EventResult:
     event: StudyEvent
     status: Status
     scored_days: int = 0
     flagged: bool = False
-    first_flag: ScoredDay | None = None
-    flagged_near_start: bool = False
+    first_flag: ScoredDay | None = None  # earliest flag from day -30 to day +3
+    first_flag_near: ScoredDay | None = None  # earliest flag from day -3 to day +3
+    sp_days: int = 0
+    nrt_days: int = 0
+    mixed_days: int = 0
+
+    @property
+    def flagged_near_start(self) -> bool:
+        return self.first_flag_near is not None
 
     @property
     def lead_hours(self) -> float | None:
-        """First flag minus first news. Negative means the flag came first."""
-        if self.first_flag is None:
-            return None
-        return (self.first_flag.available_at - self.event.first_news).total_seconds() / 3600.0
+        return _hours(self.first_flag, self.event.first_news)
+
+    @property
+    def lead_near_hours(self) -> float | None:
+        return _hours(self.first_flag_near, self.event.first_news)
 
 
 @dataclass(frozen=True, slots=True)
@@ -509,6 +561,10 @@ class QuietTally:
     false_alarms: int
 
 
+def _earliest(days: Sequence[ScoredDay]) -> ScoredDay | None:
+    return min(days, key=lambda d: (d.available_at, d.day)) if days else None
+
+
 def event_result(
     event: StudyEvent, days: Sequence[ScoredDay], z_min: Decimal, min_detections: int
 ) -> EventResult:
@@ -516,29 +572,43 @@ def event_result(
     scored = [d for d in days if first <= d.day <= last and d.z is not None]
     flagged = [d for d in scored if is_flagged(d, z_min, min_detections)]
     near = timedelta(days=WINDOW_DAYS)
+    kinds = [{p.split(":")[1] for p in d.products} for d in scored]
     return EventResult(
         event,
         "done",
         len(scored),
         bool(flagged),
-        min(flagged, key=lambda d: (d.available_at, d.day)) if flagged else None,
-        any(abs(d.day - event.start_date) <= near for d in flagged),
+        _earliest(flagged),
+        _earliest([d for d in flagged if abs(d.day - event.start_date) <= near]),
+        sum(1 for k in kinds if k == {"SP"}),
+        sum(1 for k in kinds if k == {"NRT"}),
+        sum(1 for k in kinds if len(k) > 1),
     )
 
 
 def quiet_tally(
     plants: Mapping[str, Sequence[ScoredDay]],
+    events: Sequence[StudyEvent],
     starts: Mapping[str, frozenset[date]],
     z_min: Decimal,
     min_detections: int,
 ) -> QuietTally:
-    """Scored plant-days with no golden start at the plant within QUIET_DAYS either side."""
+    """Scored plant-days that count for the false alarm figure.
+
+    A day counts when its full 90-day baseline was fetched with no gap, it is outside every
+    event window at the plant, and no golden start at the plant is within QUIET_DAYS of it.
+    """
     quiet = alarms = 0
     gap = timedelta(days=QUIET_DAYS)
     for rid, days in plants.items():
         near = starts.get(rid, frozenset())
+        windows = [e.window for e in events if e.refinery_id == rid]
         for d in days:
-            if d.z is None or any(abs(d.day - s) <= gap for s in near):
+            if d.z is None or d.baseline_days < BASELINE_DAYS:
+                continue
+            if any(first <= d.day <= last for first, last in windows):
+                continue
+            if any(abs(d.day - s) <= gap for s in near):
                 continue
             quiet += 1
             alarms += is_flagged(d, z_min, min_detections)
@@ -623,16 +693,23 @@ class Session:
         return body
 
 
+def valid_rows(body: bytes) -> list[Detection]:
+    """Parsed rows. FRP the database could not store makes the whole reply invalid."""
+    rows = list(parse_area_csv(body))
+    if any(d.frp_mw >= MAX_FRP_MW for d in rows):
+        raise FirmsResponseError(f"a detection row has an FRP of {MAX_FRP_MW} MW or more")
+    return rows
+
+
 def _rows(session: Session, plan: FetchPlan) -> list[Detection]:
-    body = session.get(
-        cache_name(plan), lambda: session.client.area(plan), lambda b: list(parse_area_csv(b))
-    )
-    return list(parse_area_csv(body))
+    body = session.get(cache_name(plan), lambda: session.client.area(plan), valid_rows)
+    return valid_rows(body)
 
 
 def _fingerprint(footprint: Footprint, plans: Sequence[FetchPlan]) -> str:
     text = json.dumps(
         {
+            "score": SCORE_VERSION,
             "plant": [footprint.refinery_id, footprint.center_lat, footprint.center_lon],
             "radius_m": footprint.radius_m,
             "requests": [cache_name(p) for p in plans],
@@ -657,6 +734,7 @@ def _run_plant(
     for plan in plans:
         try:
             rows = _rows(session, plan)
+            data.add(plan, (d for _rid, d in assign(rows, [footprint], plan.box)))
         except (HostBlocked, BudgetExceeded) as exc:
             tally.failures += 1
             raise StopRunError(safe_note(exc, key)) from None
@@ -665,13 +743,11 @@ def _run_plant(
             tally.notes.append(f"{footprint.refinery_id}: {safe_note(exc, key)}")
             complete = False
             continue
-        except FirmsResponseError as exc:
+        except (FirmsResponseError, ArithmeticError) as exc:
             tally.failures += 1
             text = redacted(f"{type(exc).__name__}: {exc}", key)
             tally.notes.append(f"{footprint.refinery_id}: {text}")
             complete = False
-            continue
-        data.add(plan, (d for _rid, d in assign(rows, [footprint], plan.box)))
     if not complete:
         return None
     return score_days(day_figures(data, days), now)
@@ -761,7 +837,9 @@ def run_study(
         else EventResult(e, statuses.get(e.refinery_id, "incomplete"))
         for e in sample_set.events
     ]
-    quiet = quiet_tally(finished, sample_set.starts, cfg.z_min, cfg.min_detections)
+    quiet = quiet_tally(
+        finished, sample_set.events, sample_set.starts, cfg.z_min, cfg.min_detections
+    )
     return results, quiet, tally, progress
 
 
@@ -770,6 +848,22 @@ def run_study(
 
 def _when(value: datetime | None) -> str:
     return "-" if value is None else value.astimezone(UTC).strftime("%Y-%m-%d %H:%M")
+
+
+def _lead(hours: float | None) -> str:
+    return "-" if hours is None else f"{hours:.1f}"
+
+
+def _row(r: EventResult) -> str:
+    e, f, near = r.event, r.first_flag, r.first_flag_near
+    z = "-" if f is None or f.z is None else f"{f.z:.2f}"
+    return (
+        f"| {e.event_id} | {e.refinery_id} | {e.unit_code} | {e.start_date} | {r.status} |"
+        f" {r.scored_days} | {r.sp_days}/{r.nrt_days}/{r.mixed_days} |"
+        f" {'yes' if r.flagged else 'no'} | {_when(None if f is None else f.available_at)} |"
+        f" {z} | {_lead(r.lead_hours)} | {_when(None if near is None else near.available_at)} |"
+        f" {_lead(r.lead_near_hours)} | {_when(e.first_news)} |"
+    )
 
 
 def render(
@@ -786,9 +880,9 @@ def render(
     lines = [
         "# Flare event study results",
         "",
-        f"Generated {_when(cfg.now)} UTC. Detections: NASA FIRMS VIIRS standard product where it"
-        " exists, else near-real-time. Footprints: circles round the point in the locations"
-        " file, all approximate.",
+        f"Generated {_when(cfg.now)} UTC. Detections: NASA FIRMS VIIRS. The standard product (SP)"
+        " is used where FIRMS has published it; near-real-time (NRT) is used where it has not."
+        " Footprints: circles round the point in the locations file, all approximate.",
         "",
         f"Sample: {len(sample_set.events)} golden unplanned events with a known start date"
         f" (of {sample_set.unplanned_rows} unplanned rows; {sample_set.no_start} have no start"
@@ -799,39 +893,34 @@ def render(
         f" {cfg.min_detections} detection(s).",
         "Start: 00:00 UTC on the start date. First news: the earliest golden article's"
         f" published date at {PUBLISHED_HOUR:02d}:00 UTC; the golden set has no time of day."
-        " First flag: `available_at` of the earliest flagged day, the last detection that day"
-        " plus 3 hours. Lead or lag: first flag minus first news, in hours; negative means the"
-        " flag came first.",
+        " First flag: `available_at` of the earliest flagged day in the stated window, the last"
+        " detection that day plus 3 hours. Lead or lag: that first flag minus first news, in"
+        " hours; negative means the flag came first. Days SP/NRT/mixed: scored days in the"
+        f" window of day -{BEFORE_DAYS} to +{AFTER_DAYS} on each product.",
         "",
-        "| Event | Plant | Unit | Start | Status | Scored days | Flagged | First flag day |"
-        " First flag at (UTC) | z | First news (UTC) | Lead or lag (h) | Flagged within 3 days |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    for r in results:
-        e = r.event
-        f = r.first_flag
-        lead = r.lead_hours
-        lines.append(
-            f"| {e.event_id} | {e.refinery_id} | {e.unit_code} | {e.start_date} | {r.status} |"
-            f" {r.scored_days} | {'yes' if r.flagged else 'no'} |"
-            f" {'-' if f is None else f.day} | {_when(None if f is None else f.available_at)} |"
-            f" {'-' if f is None or f.z is None else f'{f.z:.2f}'} | {_when(e.first_news)} |"
-            f" {'-' if lead is None else f'{lead:.1f}'} |"
-            f" {'yes' if r.flagged_near_start else 'no'} |"
-        )
-    lines += [
+        f"| Event | Plant | Unit | Start | Status | Scored days | Days SP/NRT/mixed |"
+        f" Flagged, day -{BEFORE_DAYS} to +{AFTER_DAYS} |"
+        f" First flag, day -{BEFORE_DAYS} to +{AFTER_DAYS} (UTC) | z |"
+        f" Lead or lag (h), day -{BEFORE_DAYS} to +{AFTER_DAYS} |"
+        f" First flag, day -{WINDOW_DAYS} to +{WINDOW_DAYS} (UTC) |"
+        f" Lead or lag (h), day -{WINDOW_DAYS} to +{WINDOW_DAYS} | First news (UTC) |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        *(_row(r) for r in results),
         "",
         "## False alarms",
         "",
         f"Quiet plant-days: {quiet.quiet_plant_days} at {quiet.plants} plants. A quiet plant-day"
-        f" is a scored day with no golden start date at the plant within {QUIET_DAYS} days"
-        " either side. Regulator items are not used here.",
+        f" is a scored day with all 90 baseline days fetched, outside every event window"
+        f" (day -{BEFORE_DAYS} to +{AFTER_DAYS}) at the plant, and with no golden start date of"
+        f" any type at the plant within {QUIET_DAYS} days either side. Regulator items are not"
+        " used here.",
         f"Flagged quiet plant-days (false alarms): {quiet.false_alarms}.",
         "",
         "## Run",
         "",
-        f"FIRMS transactions: {tally.transactions} this run, {progress.transactions} over all runs."
-        f" Cached replies read: {tally.cached}. Failed requests: {tally.failures}.",
+        f"FIRMS requests: {tally.transactions} this run, {progress.transactions} over all runs."
+        " Each counts as one transaction. Retries the fetcher makes after a 429 or 5xx reply are"
+        f" not counted. Cached replies read: {tally.cached}. Failed requests: {tally.failures}.",
     ]
     lines += [f"- {note}" for note in tally.notes]
     return "\n".join(lines) + "\n"
@@ -879,15 +968,17 @@ def main(
     client_factory: ClientFactory | None = None,
     transport: httpx.BaseTransport | None = None,
     resolve: Resolver | None = None,
-    monotonic: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
     now: Callable[[], datetime] = utc_now,
 ) -> int:
+    monotonic = monotonic or time.monotonic
+    sleep = sleep or time.sleep
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else USAGE
-    if args.out.name in GUARDED_NAMES:
+    if args.out.resolve().name.lower() in GUARDED_NAMES:
         sys.stderr.write(f"study does not write {args.out.name}; give another --out\n")
         return USAGE
     try:

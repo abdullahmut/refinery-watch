@@ -262,7 +262,7 @@ def test_droplet_region_image_vpc_sizes() -> None:
     assert variables()["droplet_sizes"]["default"] == {
         "data": "s-1vcpu-1gb",
         "app": "s-1vcpu-1gb",
-        "ingest": "s-1vcpu-512mb-10gb",
+        "ingest": "s-1vcpu-1gb",
     }
 
 

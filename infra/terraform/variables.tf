@@ -97,7 +97,7 @@ variable "droplet_sizes" {
   default = {
     data   = "s-1vcpu-1gb"
     app    = "s-1vcpu-1gb"
-    ingest = "s-1vcpu-512mb-10gb"
+    ingest = "s-1vcpu-1gb"
   }
   description = "Droplet size slug per role."
 

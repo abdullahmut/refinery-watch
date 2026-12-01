@@ -95,7 +95,6 @@ def base_env(tmp_path: Path, **over: str) -> dict[str, str]:
             "OBJECT_STORE_BACKUP_ACCESS_KEY": "backup-access-id",
             "OBJECT_STORE_BACKUP_SECRET_KEY": SECRET,
             "BACKUP_AGE_RECIPIENT": "age1stubrecipient",
-            "BACKUP_STAMP": STAMP,
         }
     )
     env.update(over)
@@ -126,14 +125,14 @@ def read(path: Path) -> str:
         ("refinery_watch", (), 3, "add --force-prod"),
         ("scratch", (), 3, "must start with restore_"),
         ("Restore-1", (), 2, "not a plain database name"),
-        ("restore_x", ("--file", "a.dump.age"), 2, "usage: restore.sh"),
+        ("restore_x", ("--key", "daily/a.dump.age"), 2, "usage: restore.sh"),
     ],
 )
 def test_restore_refuses_before_touching_anything(
     tmp_path: Path, target: str, extra: tuple[str, ...], code: int, message: str
 ) -> None:
     env = base_env(tmp_path)
-    args = ("--target", target, "--identity", "id", "--key", "daily/x-20261201T033000Z.dump.age")
+    args = ("--target", target, "--identity", "id", "--file", "x-20261201T033000Z.dump.age")
     result = run(RESTORE, env, *args, *extra)
     assert result.returncode == code, result.stderr
     assert message in result.stderr
@@ -163,12 +162,27 @@ def test_backup_names_missing_settings_and_prints_no_value(tmp_path: Path) -> No
     [
         ("BACKUP_AGE_RECIPIENT", "ssh-ed25519 AAAA", "not an age public key"),
         ("OBJECT_STORE_ENDPOINT", "http://store.example.test", "must be https://host"),
-        ("BACKUP_STAMP", "2026-12-01", "BACKUP_STAMP must look like"),
         ("PG_DATABASE", "prod; drop", "not a plain database name"),
     ],
 )
 def test_backup_refuses_a_bad_setting(tmp_path: Path, key: str, value: str, message: str) -> None:
     result = run(BACKUP, base_env(tmp_path, **{key: value}))
+    assert result.returncode == 2
+    assert message in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("--stamp", "2026-12-01"), "--stamp must look like 20261201T033000Z"),
+        (("--stamp",), "usage: backup.sh"),
+        (("--other",), "usage: backup.sh"),
+    ],
+)
+def test_backup_takes_the_stamp_only_from_its_argument(
+    tmp_path: Path, args: tuple[str, ...], message: str
+) -> None:
+    result = run(BACKUP, base_env(tmp_path, BACKUP_STAMP=STAMP), *args)
     assert result.returncode == 2
     assert message in result.stderr
 
@@ -263,7 +277,7 @@ def test_backup_then_restore_into_a_new_database_gives_the_same_rows(
     env = base_env(tmp_path, PG_CONTAINER=container, PG_DATABASE=source)
     identity, real_age = age_setup(tmp_path, env)
 
-    backup = run(BACKUP, env)
+    backup = run(BACKUP, env, "--stamp", STAMP)
     assert backup.returncode == 0, backup.stderr
 
     name = f"{source}-{STAMP}"
@@ -274,9 +288,10 @@ def test_backup_then_restore_into_a_new_database_gives_the_same_rows(
     manifest = read(store / "daily" / f"{name}.manifest.tsv").splitlines()
     assert manifest == ['other."Odd Name"\t2', "public.empty_table\t0", "public.thing\t3"]
     encrypted = (store / "daily" / f"{name}.dump.age").read_bytes()
-    assert b"PGDMP" not in encrypted[:16]
+    assert not encrypted.startswith(b"PGDMP")
     if real_age:
         assert encrypted.startswith(b"age-encryption.org/v1")
+    dump_file = (store / "monthly" / f"{name}.dump.age").as_posix()
 
     restore = run(
         RESTORE,
@@ -285,8 +300,8 @@ def test_backup_then_restore_into_a_new_database_gives_the_same_rows(
         target,
         "--identity",
         identity.as_posix(),
-        "--key",
-        f"daily/{name}.dump.age",
+        "--file",
+        dump_file,
     )
     assert restore.returncode == 0, restore.stderr
     assert f"restore: {target} matches the manifest, 3 tables" in restore.stdout
@@ -300,8 +315,8 @@ def test_backup_then_restore_into_a_new_database_gives_the_same_rows(
         target,
         "--identity",
         identity.as_posix(),
-        "--key",
-        f"daily/{name}.dump.age",
+        "--file",
+        dump_file,
     )
     assert again.returncode == 3
     assert "already exists" in again.stderr
@@ -314,14 +329,15 @@ def test_backup_then_restore_into_a_new_database_gives_the_same_rows(
         "--force-prod",
         "--identity",
         identity.as_posix(),
-        "--key",
-        f"daily/{name}.dump.age",
+        "--file",
+        dump_file,
     )
     assert prod.returncode == 3
     assert f"{source} holds 3 tables; it is never overwritten" in prod.stderr
 
     argv = read(tmp_path / "calls.log")
     assert argv.count("-X PUT") == 4
+    assert argv.count("curl ") == 4
     assert SECRET not in argv
     assert SECRET in read(tmp_path / "curl.cfg")
     for result in (backup, restore, again, prod):
@@ -336,7 +352,7 @@ def test_restore_reports_a_manifest_mismatch(
     psql(container, source, SEED)
     env = base_env(tmp_path, PG_CONTAINER=container, PG_DATABASE=source)
     identity, _ = age_setup(tmp_path, env)
-    assert run(BACKUP, env).returncode == 0
+    assert run(BACKUP, env, "--stamp", STAMP).returncode == 0
     name = f"{source}-{STAMP}"
     manifest = tmp_path / "store" / "daily" / f"{name}.manifest.tsv"
     manifest.write_bytes(manifest.read_bytes().replace(b"public.thing\t3", b"public.thing\t4"))

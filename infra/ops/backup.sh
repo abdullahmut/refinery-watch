@@ -9,17 +9,30 @@
 # the month the same two under monthly/. The bucket's lifecycle rules expire daily/ after 14 days
 # and monthly/ after 400 days. The manifest holds table names and counts only, so it is not
 # encrypted: it can be checked without the private key.
-# Exit codes: 0 done, 1 failed, 2 setting missing.
+#   backup.sh [--stamp YYYYMMDDTHHMMSSZ]     the stamp defaults to now, in UTC
+# Exit codes: 0 done, 1 failed, 2 usage or setting missing.
 set -euo pipefail
 
-CONTAINER="${PG_CONTAINER:-refinery-watch-data-postgres-1}"
-DB="${PG_DATABASE:-refinery_watch}"
-STAMP="${BACKUP_STAMP:-$(date -u +%Y%m%dT%H%M%SZ)}"
+container="${PG_CONTAINER:-refinery-watch-data-postgres-1}"
+db="${PG_DATABASE:-refinery_watch}"
+stamp=""
 
 refuse() {
   echo "backup: $*" >&2
   exit 2
 }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stamp)
+      [ $# -ge 2 ] || refuse "usage: backup.sh [--stamp YYYYMMDDTHHMMSSZ]"
+      stamp="$2"
+      shift 2
+      ;;
+    *) refuse "usage: backup.sh [--stamp YYYYMMDDTHHMMSSZ]" ;;
+  esac
+done
+stamp="${stamp:-$(date -u +%Y%m%dT%H%M%SZ)}"
 
 missing=()
 for name in OBJECT_STORE_ENDPOINT OBJECT_STORE_REGION OBJECT_STORE_BUCKET_BACKUP \
@@ -27,9 +40,9 @@ for name in OBJECT_STORE_ENDPOINT OBJECT_STORE_REGION OBJECT_STORE_BUCKET_BACKUP
   [ -n "${!name:-}" ] || missing+=("$name")
 done
 [ ${#missing[@]} -eq 0 ] || refuse "set these: ${missing[*]}"
-[[ "$STAMP" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || refuse "BACKUP_STAMP must look like 20261201T033000Z"
-[[ "$DB" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || refuse "PG_DATABASE is not a plain database name"
-[[ "$CONTAINER" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "PG_CONTAINER is not a container name"
+[[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || refuse "--stamp must look like 20261201T033000Z"
+[[ "$db" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || refuse "PG_DATABASE is not a plain database name"
+[[ "$container" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "PG_CONTAINER is not a container name"
 [[ "$OBJECT_STORE_ENDPOINT" =~ ^https://[A-Za-z0-9.:-]+$ ]] ||
   refuse "OBJECT_STORE_ENDPOINT must be https://host with no path"
 [[ "$OBJECT_STORE_BUCKET_BACKUP" =~ ^[a-z0-9][a-z0-9.-]{1,62}$ ]] ||
@@ -44,12 +57,12 @@ trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
 umask 077
 dump="$work/db.dump"
-name="$DB-$STAMP"
+name="$db-$stamp"
 
-docker exec -u postgres "$CONTAINER" pg_dump -Fc -d "$DB" >"$dump"
+docker exec -u postgres "$container" pg_dump -Fc -d "$db" >"$dump"
 
 # Each table's data is a COPY block in the plain-text form of the dump, one line per row.
-docker exec -i -u postgres "$CONTAINER" pg_restore --data-only -f - <"$dump" |
+docker exec -i -u postgres "$container" pg_restore --data-only -f - <"$dump" |
   awk '
     /^COPY .* FROM stdin;$/ {
       table = $0
@@ -63,7 +76,7 @@ docker exec -i -u postgres "$CONTAINER" pg_restore --data-only -f - <"$dump" |
     inside { rows++ }
   ' | LC_ALL=C sort >"$work/manifest.tsv"
 if [ ! -s "$work/manifest.tsv" ]; then
-  echo "backup: the dump of $DB holds no tables" >&2
+  echo "backup: the dump of $db holds no tables" >&2
   exit 1
 fi
 
@@ -81,7 +94,7 @@ CFG
 }
 
 prefixes=(daily)
-[ "${STAMP:6:2}" != "01" ] || prefixes+=(monthly)
+[ "${stamp:6:2}" != "01" ] || prefixes+=(monthly)
 for prefix in "${prefixes[@]}"; do
   # The manifest goes last, so a manifest in the bucket means its dump is complete.
   put "$dump.age" "$prefix/$name.dump.age"

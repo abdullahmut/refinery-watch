@@ -52,8 +52,10 @@ deploy:
 backup:
 	bash infra/ops/job.sh --lock backup --hc BACKUP backup -- infra/ops/backup.sh
 
-# Restores one backup and checks it against its manifest. Never drops or overwrites a database.
-# ARGS="--target restore_<name> --identity <age key file> --key daily/<object>.dump.age"
+# Restores one downloaded backup and checks it against its manifest. Never drops or overwrites a
+# database. It reads no .env: export PG_CONTAINER first, for example
+# PG_CONTAINER=refinery-watch-local-postgres-1 on the laptop.
+# ARGS="--target restore_<name> --identity <age key file> --file <dir>/<object>.dump.age"
 restore:
 	[ -n "$(ARGS)" ] || { echo "restore: give ARGS=..., see docs/runbook.md" >&2; exit 2; }
 	bash infra/ops/restore.sh $(ARGS)

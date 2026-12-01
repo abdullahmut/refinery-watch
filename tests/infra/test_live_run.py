@@ -127,7 +127,7 @@ def test_a_missing_env_file_names_the_first_step(tmp_path: Path) -> None:
 
 STUB = """#!/usr/bin/env bash
 echo "$(basename "$0") $*" >> "$STUB_LOG"
-if [ -n "${STUB_FAIL:-}" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then exit 7; fi
+if [ -n "${STUB_FAIL:-}" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then exit "${STUB_FAIL_CODE:-7}"; fi
 exit 0
 """
 
@@ -330,3 +330,23 @@ def test_a_failed_circles_step_warns_and_the_fetch_still_runs(tmp_path: Path) ->
         "note send",
     ]
     assert FIRMS_KEY not in result.stdout + result.stderr
+
+
+def test_a_note_already_running_is_not_a_failed_run(tmp_path: Path) -> None:
+    repo, log, env = fake_repo(tmp_path)
+    env["STUB_FAIL"] = "note send"
+    env["STUB_FAIL_CODE"] = "75"
+    result = run_full(repo, env)
+    assert result.returncode == 0, result.stderr
+    assert "another note run is in progress; this run sent nothing" in result.stdout
+    assert "FAILED" not in result.stderr
+    assert any("note send" in c for c in calls(log))
+
+
+def test_a_failed_note_send_still_fails_the_run(tmp_path: Path) -> None:
+    repo, log, env = fake_repo(tmp_path)
+    env["STUB_FAIL"] = "note send"
+    result = run_full(repo, env)
+    assert result.returncode == 7
+    assert "FAILED at step 'build and send the note' (exit 7)" in result.stderr
+    assert any("note send" in c for c in calls(log))

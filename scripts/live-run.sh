@@ -144,6 +144,18 @@ flare_fetch() {
   return 0
 }
 
+# Exit 75 means another note run holds the note lock; this run sent nothing, and that is not a
+# failure of the live run.
+send_note() {
+  local rc=0
+  uvr python -m refinery_watch.note send || rc=$?
+  if [ "$rc" -eq 75 ]; then
+    echo "live-run: another note run is in progress; this run sent nothing. Check the note table."
+    return 0
+  fi
+  return "$rc"
+}
+
 step "load and check $ENV_FILE" load_env
 step "check required settings" check_env
 if [ "${1:-}" = "--check" ]; then
@@ -161,7 +173,7 @@ step "fetch hp_refining" uvr python -m refinery_watch.sources hp_refining
 step "fetch eia_wpsr" uvr python -m refinery_watch.sources eia_wpsr
 step "fetch nasa_firms (flare signal)" flare_fetch
 step "extract" uvr python -m refinery_watch.extract run
-step "build and send the note" uvr python -m refinery_watch.note send
+step "build and send the note" send_note
 STEP="done"
 echo
 echo "live-run: done. The note step above says sent, already_sent or already_running."

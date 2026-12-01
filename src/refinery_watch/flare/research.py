@@ -62,7 +62,12 @@ class ResearchFigures:
 CTES: Final = """
 WITH days AS MATERIALIZED (
   SELECT d.refinery_id, d.day, d.backfilled, d.available_at, r.region, pf.kind AS fkind,
-         (d.z >= %(z_min)s AND d.n_detections >= %(min_detections)s) AS is_flagged
+         (d.z >= %(z_min)s AND d.n_detections >= %(min_detections)s) AS is_flagged,
+         -- The first flagged row for the plant and day. A later rewrite of the same figures
+         -- moves available_at forward but not the time the flag could first be seen.
+         (SELECT min(c.available_at) FROM flare_day c
+          WHERE c.refinery_id = d.refinery_id AND c.day = d.day AND c.known_at <= %(as_of)s
+            AND c.z >= %(z_min)s AND c.n_detections >= %(min_detections)s) AS flag_at
   FROM flare_day_current_as_of(%(as_of)s) d
   JOIN refinery r ON r.id = d.refinery_id
   JOIN plant_footprint pf ON pf.id = d.footprint_id
@@ -92,7 +97,7 @@ WITH days AS MATERIALIZED (
           JOIN outage_event oe ON oe.id = s.outage_event_id
           JOIN raw_document rd ON rd.id = s.raw_document_id
           WHERE oe.chain_id = e.chain_id AND s.known_at <= %(as_of)s) AS first_report,
-         (SELECT min(f.available_at) FROM days f
+         (SELECT min(f.flag_at) FROM days f
           WHERE f.is_flagged AND f.refinery_id = e.refinery_id
             AND f.day BETWEEN e.start_date - @WINDOW@ AND e.start_date + @WINDOW@
          ) AS first_flag

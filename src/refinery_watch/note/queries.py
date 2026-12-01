@@ -195,28 +195,31 @@ WHERE c.rn = 1
 ORDER BY c.series
 """
 
-# Flare signal on the latest complete scored UTC day: plants whose z clears the signal threshold.
-# A signal, not an outage. It feeds no total and no summary fact. A day counts only once it has
-# ended and 3 hours of NRT latency have passed, both at the cut-off and when the row was scored,
-# so a partial current day, or one scored too soon, is never "latest". No
-# row when no such day has a score or no signal threshold exists; one row with a NULL refinery
-# when the day has no plant above its normal.
+# Flare signal on the latest settled scored UTC day: plants whose z clears the signal threshold.
+# A signal, not an outage. It feeds no total and no summary fact. A day is settled when it has
+# ended and 3 hours of NRT latency have passed at the cut-off, and every plant row for it was
+# scored (known_at) after those 3 hours. A day with any row scored sooner is skipped for the one
+# before. No row when no settled day has a score or no signal threshold exists; one row with a
+# NULL refinery when the day has no plant above its normal.
 FLARE_SQL: Final = """
 WITH t AS (
   SELECT * FROM flare_threshold_as_of('signal', %(as_of)s) WHERE id IS NOT NULL
-), scored AS (
+), rows_in AS (
   SELECT d.* FROM flare_day_current_as_of(%(as_of)s) d
-  WHERE d.z IS NOT NULL
-    AND d.day <= ((%(as_of)s - interval '3 hours') AT TIME ZONE 'UTC')::date - 1
-    AND d.available_at >= ((d.day + 1)::timestamp AT TIME ZONE 'UTC') + interval '3 hours'
+  WHERE d.day <= ((%(as_of)s - interval '3 hours') AT TIME ZONE 'UTC')::date - 1
+), settled AS (
+  SELECT day FROM rows_in
+  GROUP BY day
+  HAVING bool_and(known_at >= ((day + 1)::timestamp AT TIME ZONE 'UTC') + interval '3 hours')
+     AND bool_or(z IS NOT NULL)
 ), latest AS (
-  SELECT max(day) AS day FROM scored WHERE EXISTS (SELECT 1 FROM t)
+  SELECT max(day) AS day FROM settled WHERE EXISTS (SELECT 1 FROM t)
 ), flagged AS (
   SELECT s.refinery_id, s.footprint_id, s.z
-  FROM scored s
+  FROM rows_in s
   JOIN latest l ON l.day = s.day
   JOIN t ON true
-  WHERE s.z >= t.z_min AND s.n_detections >= t.min_detections
+  WHERE s.z IS NOT NULL AND s.z >= t.z_min AND s.n_detections >= t.min_detections
 )
 SELECT l.day AS flare_day, r.name AS refinery, f.approximate,
        count(g.refinery_id) OVER () AS flagged_count

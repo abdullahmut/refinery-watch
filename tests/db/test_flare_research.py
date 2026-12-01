@@ -319,6 +319,17 @@ def test_a_flag_four_days_after_the_start_is_not_a_hit(db: Conn) -> None:
     assert (f.unplanned_events, f.hits) == (1, 0)
 
 
+def test_a_rewrite_of_a_flagged_day_does_not_move_the_first_flag(db: Conn) -> None:
+    start = FIRST + timedelta(days=100)
+    _flags(db, {start: report_time(start) - timedelta(hours=10)})
+    event(db, start)
+    first = db.execute("SELECT id, footprint_id FROM flare_day WHERE day = %s", (start,)).fetchone()
+    assert first is not None
+    add_day(db, first["footprint_id"], start, z=5.0, n_detections=2, supersedes=first["id"])
+    f = figures(db, clock(db) + timedelta(seconds=1), "signal")
+    assert (f.hits, f.median_lead_hours) == (1, Decimal("10.0"))
+
+
 def test_a_source_known_after_the_time_does_not_move_the_first_report(db: Conn) -> None:
     start = FIRST + timedelta(days=100)
     _flags(db, {start: report_time(start) - timedelta(hours=10)})

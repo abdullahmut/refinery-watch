@@ -55,9 +55,9 @@ STATEMENTS = [
       WHERE (SELECT count(*) FROM chosen) = 2
     $$
     """,
-    # As in r0009, except that a live row scored within 3 hours of its day's end is written
-    # again by a live call after that, even with the same figures, so the note can tell a
-    # complete day by available_at.
+    # As in r0009, except that a row scored within 3 hours of its day's end, live or
+    # backfilled, is written again by a later call after that, even with the same figures, so
+    # the note can tell a complete day by known_at.
     """
     CREATE OR REPLACE FUNCTION flare_day_write(p_refinery_id text, p_day date,
                                                p_backfilled boolean, p_job_run_id bigint)
@@ -82,8 +82,7 @@ STATEMENTS = [
         WHERE refinery_id = p_refinery_id AND day = p_day;
       IF FOUND AND cur.n_detections = f.n_detections AND cur.frp_sum_mw = f.frp_sum_mw
          AND cur.products = f.products
-         AND (p_backfilled OR cur.backfilled OR cur.available_at >= settled
-              OR clock_timestamp() < settled) THEN
+         AND (cur.known_at >= settled OR clock_timestamp() < settled) THEN
         RETURN NULL;
       END IF;
       SELECT id INTO fp FROM footprint_current_as_of(clock_timestamp())

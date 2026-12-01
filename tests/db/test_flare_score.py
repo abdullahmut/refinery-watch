@@ -155,7 +155,10 @@ def test_a_satellite_outside_the_three_is_refused(app_db: Conn) -> None:
         add_coverage(app_db, FIRST, doc, satellites=("AQUA",))
 
 
-def test_a_live_day_scored_inside_nrt_latency_is_written_again_after_it(db: Conn) -> None:
+@pytest.mark.parametrize("backfilled", [False, True])
+def test_a_day_scored_inside_nrt_latency_is_written_again_after_it(
+    db: Conn, backfilled: bool
+) -> None:
     fp = add_footprint(db)
     seed_days(db, fp, FIRST, [5.0])
     early = datetime.combine(FIRST + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
@@ -164,14 +167,14 @@ def test_a_live_day_scored_inside_nrt_latency_is_written_again_after_it(db: Conn
     db.execute(
         "INSERT INTO flare_day (refinery_id, footprint_id, day, n_detections, frp_sum_mw,"
         " products, x, baseline_days, backfilled, available_at, known_at)"
-        " VALUES ('R9001', %s, %s, 1, 5, %s, %s, 0, false, %s, %s)",
-        (fp, FIRST, ["NOAA20:NRT", "SNPP:NRT"], math.log(6), early, early),
+        " VALUES ('R9001', %s, %s, 1, 5, %s, %s, 0, %s, %s, %s)",
+        (fp, FIRST, ["NOAA20:NRT", "SNPP:NRT"], math.log(6), backfilled, early, early),
     )
     db.execute("ALTER TABLE flare_day ENABLE TRIGGER flare_day_before_insert")
     assert current_day(db, FIRST)["available_at"] == early
-    assert write_day(db, FIRST) is not None
+    assert write_day(db, FIRST, backfilled=backfilled) is not None
     again = current_day(db, FIRST)
-    assert again["available_at"] > early
+    assert again["known_at"] > early
     assert (again["n_detections"], again["frp_sum_mw"]) == (1, 5)
     assert write_day(db, FIRST) is None
 

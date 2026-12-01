@@ -473,18 +473,77 @@ def test_a_partial_current_day_does_not_hide_yesterdays_flags(owner: Conn, app: 
     ) in body
 
 
-def test_a_day_scored_inside_nrt_latency_is_not_taken_as_complete(owner: Conn, app: Conn) -> None:
-    seed(owner)
-    as_of = note_as_of(owner)
-    latest = last_complete_day(owner, as_of)
-    footprint = add_footprint(owner, "R9002", center_lat=51.9, center_lon=4.3)
-    add_day(owner, footprint, latest - timedelta(days=1), "R9002", n_detections=4, z=7.2)
-    early = datetime.combine(latest + timedelta(days=1), time(2), tzinfo=UTC)
-    add_day(owner, footprint, latest, "R9002", z=0.1, backfilled=True, available_at=early)
+def at(day: date, hour: int) -> datetime:
+    return datetime.combine(day, time(hour), tzinfo=UTC)
+
+
+def scored_at(
+    conn: Conn,
+    footprint: int,
+    refinery_id: str,
+    day: date,
+    known_at: datetime,
+    z: float,
+    n_detections: int,
+    available_at: datetime | None = None,
+) -> None:
+    """A flare_day row with a chosen known_at. The insert trigger would stamp the clock."""
+    conn.execute("ALTER TABLE flare_day DISABLE TRIGGER flare_day_before_insert")
+    conn.execute(
+        "INSERT INTO flare_day (refinery_id, footprint_id, day, n_detections, frp_sum_mw,"
+        " products, x, baseline_days, z, backfilled, available_at, known_at)"
+        " VALUES (%s, %s, %s, %s, 0, %s, 0, 90, %s, %s, %s, %s)",
+        (
+            refinery_id,
+            footprint,
+            day,
+            n_detections,
+            ["NOAA20:NRT", "NOAA21:NRT"],
+            z,
+            available_at is not None,
+            available_at or known_at,
+            known_at,
+        ),
+    )
+    conn.execute("ALTER TABLE flare_day ENABLE TRIGGER flare_day_before_insert")
+
+
+def three_plants(conn: Conn) -> dict[str, int]:
+    return {
+        "R9001": add_footprint(conn, "R9001"),
+        "R9002": add_footprint(conn, "R9002", center_lat=51.9, center_lon=4.3),
+        "R9003": add_footprint(conn, "R9003", center_lat=1.27, center_lon=103.7),
+    }
+
+
+DAY_X = date(2026, 10, 20)
+
+
+def test_a_backfilled_flagged_plant_is_listed(owner: Conn, app: Conn) -> None:
+    fp = three_plants(owner)
+    known = at(DAY_X + timedelta(days=1), 9)
+    scored_at(owner, fp["R9001"], "R9001", DAY_X, known, 0.1, 0, at(DAY_X + timedelta(days=1), 3))
+    scored_at(owner, fp["R9002"], "R9002", DAY_X, known, 7.2, 4, at(DAY_X, 10))
     owner.commit()
-    figures = load_figures(app, window(app, as_of))
+    figures = load_figures(app, window(app, at(DAY_X + timedelta(days=2), 2)))
     assert [(r["flare_day"], r["refinery"]) for r in figures.flare] == [
-        (latest - timedelta(days=1), "Old Harbour Refinery")
+        (DAY_X, "Old Harbour Refinery")
+    ]
+
+
+def test_a_day_with_any_row_scored_inside_latency_gives_way_to_the_day_before(
+    owner: Conn, app: Conn
+) -> None:
+    fp = three_plants(owner)
+    before = DAY_X - timedelta(days=1)
+    scored_at(owner, fp["R9003"], "R9003", before, at(DAY_X, 5), 9.0, 5)
+    scored_at(owner, fp["R9001"], "R9001", before, at(DAY_X, 5), 0.2, 0)
+    scored_at(owner, fp["R9002"], "R9002", DAY_X, at(DAY_X + timedelta(days=1), 5), 7.2, 4)
+    scored_at(owner, fp["R9001"], "R9001", DAY_X, at(DAY_X + timedelta(days=1), 1), 0.1, 0)
+    owner.commit()
+    figures = load_figures(app, window(app, at(DAY_X + timedelta(days=2), 2)))
+    assert [(r["flare_day"], r["refinery"]) for r in figures.flare] == [
+        (before, "Samplebay Refinery")
     ]
 
 

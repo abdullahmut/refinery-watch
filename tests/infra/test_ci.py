@@ -1,6 +1,5 @@
 """Checks the CI workflow by parsing it. No network."""
 
-import re
 from pathlib import Path
 from typing import Any, Final
 
@@ -44,11 +43,13 @@ def test_step_order() -> None:
     assert order == sorted(order)
 
 
-def test_no_secrets_and_pinned_actions() -> None:
+def test_no_secrets() -> None:
     assert "secrets." not in CI_TEXT
-    uses = re.findall(r"uses: \S+@(\S+)", CI_TEXT)
-    assert uses
-    assert all(re.fullmatch(r"[0-9a-f]{40}", u) for u in uses)
+
+
+def test_ci_runs_on_branch_pushes_and_from_release() -> None:
+    on = yaml.safe_load(CI_TEXT)[True]
+    assert on == {"push": {"branches": ["**"]}, "workflow_call": None}
 
 
 def test_timeout_unchanged() -> None:

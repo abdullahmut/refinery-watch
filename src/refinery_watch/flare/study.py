@@ -93,6 +93,9 @@ COORD_STEP: Final = Decimal("0.00001")  # latitude and longitude are numeric(8,5
 # The SQL score this file repeats: r0009 and r0012. Bump it with any change to the score, so
 # saved progress is scored again. Decision record 059.
 SCORE_VERSION: Final = "r0012-1"
+# sha256 of the source of flare_day_figures, flare_baseline and flare_day_write, as a db test
+# reads it from pg_proc. A change to the SQL score fails that test until this is updated.
+SCORE_SQL_SHA256: Final = "e0191b73affc11ec95ed3bd75fd93a94f92fe310a84ef5ab2cd0dd45c516e2ba"
 PROGRESS_VERSION: Final = 2
 DEFAULT_OUT: Final = Path("docs/research/flare-event-study-results.md")
 GUARDED_NAMES: Final = frozenset({"flare-lead-time.md", "flare-lead-time-results.md"})
@@ -386,14 +389,18 @@ class Progress:
     def load(path: Path) -> "Progress":
         if not path.is_file():
             return Progress(path)
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if raw.get("version") != PROGRESS_VERSION:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if raw.get("version") != PROGRESS_VERSION:
+                return Progress(path)
+            plants = {
+                rid: (str(p["fingerprint"]), [ScoredDay.from_json(d) for d in p["days"]])
+                for rid, p in raw.get("plants", {}).items()
+            }
+            return Progress(path, int(raw.get("transactions", 0)), plants)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            log.warning("study progress file unreadable (%s); starting fresh", type(exc).__name__)
             return Progress(path)
-        plants = {
-            rid: (str(p["fingerprint"]), [ScoredDay.from_json(d) for d in p["days"]])
-            for rid, p in raw.get("plants", {}).items()
-        }
-        return Progress(path, int(raw.get("transactions", 0)), plants)
 
     def save(self) -> None:
         raw = {
@@ -696,7 +703,7 @@ class Session:
 def valid_rows(body: bytes) -> list[Detection]:
     """Parsed rows. FRP the database could not store makes the whole reply invalid."""
     rows = list(parse_area_csv(body))
-    if any(d.frp_mw >= MAX_FRP_MW for d in rows):
+    if any(quantize_frp(d.frp_mw) >= MAX_FRP_MW for d in rows):
         raise FirmsResponseError(f"a detection row has an FRP of {MAX_FRP_MW} MW or more")
     return rows
 

@@ -16,7 +16,14 @@ from refinery_watch.extract.golden import load_golden
 from refinery_watch.flare import study
 from refinery_watch.flare.__main__ import main as flare_main
 from refinery_watch.flare.fetch import FetchPlan
-from refinery_watch.flare.firms import BASE, Detection, QueryBox, area_path, parse_availability
+from refinery_watch.flare.firms import (
+    BASE,
+    Detection,
+    FirmsResponseError,
+    QueryBox,
+    area_path,
+    parse_availability,
+)
 from refinery_watch.flare.footprints import read_locations
 from refinery_watch.flare.geometry import BBox
 from refinery_watch.flare.study import Progress
@@ -648,3 +655,46 @@ def test_the_cli_runs_end_to_end_through_the_fetcher(
     assert any(p.startswith("/api/area/csv/") for p in seen)
     printed = capsys.readouterr()
     assert KEY not in printed.out + printed.err + text
+
+
+def _one_row(frp: str) -> bytes:
+    row = f"29.7,-95.0,330.5,0.39,0.36,2026-03-01,0100,N20,VIIRS,n,2.0,295.1,{frp},N\n"
+    return (HEADER + row).encode()
+
+
+def test_frp_is_checked_after_rounding() -> None:
+    with pytest.raises(FirmsResponseError):
+        study.valid_rows(_one_row("9999999.995"))
+    assert len(study.valid_rows(_one_row("9999999.994"))) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        '{"version": 2, "plants": {"R9001": {"days": []}}}',
+        '{"version": 2, "plants": {"R9001": {"fingerprint": "f", "days": [["2026-01-01"]]}}}',
+        '{"version": 2, "plants": {"R9001": {"fingerprint": "f", "days": [[1, 2, 3]]}}}',
+        '{"version": 2, "transactions": "many"}',
+        "[1, 2]",
+    ],
+)
+def test_a_malformed_progress_file_starts_fresh(
+    tmp_path: Path, text: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "progress.json"
+    path.write_text(text, encoding="utf-8")
+    with caplog.at_level("WARNING", logger="refinery_watch.flare"):
+        progress = Progress.load(path)
+    assert progress.plants == {}
+    assert progress.transactions == 0
+    assert "starting fresh" in caplog.text
+
+
+def test_a_run_over_a_malformed_progress_file_completes(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "progress.json").write_text("{broken", encoding="utf-8")
+    results, _quiet, _tally, _calls = run(tmp_path, FakeFirms())
+    assert all(r.status == "done" for r in results)
+    assert Progress.load(state / "progress.json").plants

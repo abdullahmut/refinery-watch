@@ -1,5 +1,6 @@
 """The event study's score matches flare_day_write on the same days (decision record 059)."""
 
+import hashlib
 import random
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ from refinery_watch.flare.firms import (
     satellites_for,
 )
 from refinery_watch.flare.geometry import BBox
-from refinery_watch.flare.study import PlantData, day_figures, score_days
+from refinery_watch.flare.study import SCORE_SQL_SHA256, PlantData, day_figures, score_days
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_network")]
 
@@ -127,3 +128,21 @@ def test_python_score_matches_sql(app_db: Conn) -> None:
             assert s.z is None
         else:
             assert s.z == pytest.approx(row["z"], abs=1e-9)
+
+
+SCORE_FUNCTIONS = ("flare_baseline", "flare_day_figures", "flare_day_write")
+
+
+def test_the_sql_score_is_the_one_study_py_repeats(app_db: Conn) -> None:
+    rows = app_db.execute(
+        "SELECT p.proname, p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+        " WHERE n.nspname = current_schema() AND p.proname = ANY(%s) ORDER BY p.proname",
+        (list(SCORE_FUNCTIONS),),
+    ).fetchall()
+    assert [r["proname"] for r in rows] == list(SCORE_FUNCTIONS)
+    text = "\n".join(f"{r['proname']}\n{r['prosrc']}" for r in rows)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    assert digest == SCORE_SQL_SHA256, (
+        "the SQL score changed: update flare/study.py, SCORE_VERSION, SCORE_SQL_SHA256 and the"
+        " parity test together (decision record 059)"
+    )

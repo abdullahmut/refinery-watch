@@ -68,9 +68,15 @@ plants above their own normal: X (approximate footprint), Y.", or with one plant
 its own normal: X." A plant whose footprint is not an OSM outline is marked "approximate
 footprint".
 
-- A day is complete when it has ended and 3 hours of NRT latency have passed:
-  `day <= ((as_of - 3 hours) at UTC)::date - 1`. The live fetch scores the current UTC day as it
-  goes, so at 06:00 Dubai the newest scored day is partial and would read as quiet.
+- A day is complete when it has ended and 3 hours of NRT latency have passed, both at the
+  cut-off, `day <= ((as_of - 3 hours) at UTC)::date - 1`, and when its row was scored,
+  `available_at >= day + 1 + 3 hours` (UTC). The live fetch scores the current UTC day as it
+  goes, so at 06:00 Dubai the newest scored day is partial and would read as quiet, and the
+  day the note reads was last scored 2 hours after it ended.
+- The live fetch covers two days ago to today, so the morning run fetches the note's day again
+  after latency. `flare_day_write` (r0012) writes a live row scored inside latency again on a
+  later live call, even with the same figures, so its `available_at` moves past the 3 hours.
+  Backfilled rows never pass the `available_at` test and are not shown.
 - It is a signal. It is not in any outage list or total, and it is not in the summary facts, so
   the model never sees it.
 - A complete scored day with no plant above normal gets a fixed line, "no plants above their own

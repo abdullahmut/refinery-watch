@@ -42,6 +42,16 @@ def test_deploy_and_rollback_commands() -> None:
     assert "gh attestation verify oci://ghcr.io/OWNER/refinery-watch@sha256:<digest>" in deploy
 
 
+def test_deploy_hands_the_schedule_to_install_cron() -> None:
+    deploy = section("## Deploy")
+    assert "`deploy.sh` only writes the image ref. It does not touch the crontab." in deploy
+    assert "sudo infra/ops/install-cron.sh <ingest|app|data>" in deploy
+    assert "(#scheduled-jobs-and-pings)" in deploy
+    assert "written by `scripts/deploy.sh` (see [Deploy](#deploy))" in section(
+        "## Scheduled jobs and pings"
+    )
+
+
 def test_resize_names_plan_as_the_step_that_reads_vars_and_state() -> None:
     resize = section("### Move ingest to 1 GB")
     assert "`plan` reads `infra/terraform/terraform.tfvars` and the local state" in resize

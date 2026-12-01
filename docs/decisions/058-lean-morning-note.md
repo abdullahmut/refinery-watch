@@ -58,3 +58,18 @@ A link is only made from an http or https URL.
   no row; `note-send` is the real send.
 - A failed send leaves a `send_failed` row. The next run builds a new row and sends with a new
   idempotency key.
+
+## Amendment, 2026-12-01: one flare signal line
+
+The note gains a FLARE SIGNAL section after the outage lists and EIA, with one line: the plants
+whose `flare_day` z on the latest scored UTC day clears the signal threshold (record 039), with
+the count from SQL, for example "Flare signal (not an outage), UTC day 30 Nov: 2 plants above
+their own normal: X (approximate footprint), Y." A plant whose footprint is not an OSM outline
+is marked "approximate footprint".
+
+- It is a signal. It is not in any outage list or total, and it is not in the summary facts, so
+  the model never sees it.
+- A scored day with no plant above normal gets a fixed line, "no plants above their own normal".
+  Silence would look the same as a flare fetch that stopped, and the fixed line says the signal
+  ran. When no day has a score yet, there is no section, since there is nothing to report.
+- The line shows the UTC day it is about, so an old day is visible as old.

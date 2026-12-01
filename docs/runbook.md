@@ -579,6 +579,9 @@ Run these in order, by hand.
 3. `python -m refinery_watch.flare footprints` on ingest. It does at most 100 plants a run, new
    plants first. Repeat until every plant has a footprint. Count the `point_radius` rows in
    `plant_footprint`. Those plants use a circle round the point, and every output says so.
+   While Overpass is off, run `python -m refinery_watch.flare footprints --circles` instead. It
+   writes a circle for each plant in the locations file and sends no request. It never replaces
+   an OSM outline already stored.
 4. `python -m refinery_watch.flare backfill --from <today minus 455 days> --to <yesterday>`.
    Each run takes at most 150 requests and picks up where the last one stopped. Repeat until the
    job note stops saying requests are left. The backfill uses the FIRMS data availability list

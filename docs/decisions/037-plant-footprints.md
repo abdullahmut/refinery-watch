@@ -35,3 +35,10 @@ plant by hand. Approximate footprints are visible in every alert and in the rese
 Holes in OSM multipolygons are ignored, and two adjacent plants can both count one detection. OSM
 data is ODbL: any display of the polygons must credit OpenStreetMap contributors. To undo, write
 new footprint rows that supersede the old ones.
+
+## Amendment, 2026-12-01: circles while Overpass is off
+
+The Overpass source is not cleared yet. Until it is, `flare footprints --circles` writes a
+`point_radius` footprint from the locations file for each plant, with no request and no raw
+document. A plant whose current footprint is an OSM outline keeps it. Every circle is flagged
+approximate, in alerts and in the morning note.

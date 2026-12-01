@@ -38,6 +38,7 @@ heartbeats to healthchecks.io, replace the two check-in functions. Nothing else 
 
 ## Amendment, 2026-12-01
 
-Record 060 replaces the check-in part of this record. Each job pings its own Healthchecks URL from
-`infra/ops/job.sh`, read from an `HC_URL_*` key and skipped when that key is unset. Sentry error
+Record 060 replaces the check-in part of this record. Each job pings a Healthchecks URL from
+`infra/ops/job.sh`, read from the `HC_URL_*` key its cron line names (the fetches share one) and
+skipped when that key is unset. Sentry error
 capture, as described above, is not built yet and still applies when it is.

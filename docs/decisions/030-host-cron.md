@@ -40,5 +40,5 @@ command does not change.
 The ingest Droplet moved from 512 MB to 1 GB (record 056). All three boxes now have 1 GB. The deployed
 image ref that job containers run is the one line in `/etc/refinery-watch/image`, written by
 `scripts/deploy.sh`. The crontab is installed by `infra/ops/install-cron.sh <role>`, not by the
-deploy script, and it is that script that refuses a box whose clock is not UTC. Job containers run
+deploy script. Both `install-cron.sh` and `scripts/deploy.sh` refuse a box whose clock is not UTC. Job containers run
 with `docker run` through `infra/ops/in-image.sh`, not `docker compose run`.

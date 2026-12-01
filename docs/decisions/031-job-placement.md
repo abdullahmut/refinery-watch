@@ -41,3 +41,6 @@ on every box.
 
 The ingest Droplet moved from 512 MB to 1 GB (record 056). Job placement and the 192 MB and 256 MB
 container limits do not change.
+
+Ingest now runs three fetch jobs. `gdelt_doc` is off the crontab until its source is cleared in
+`data/sources.csv`; the runbook's "Scheduled jobs and pings" section says how to add it back.

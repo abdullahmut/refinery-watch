@@ -20,11 +20,10 @@ is about 105,000 files a year per satellite.
 
 ## Decision
 
-The owner chose the 1 GB ingest Droplet on 2026-11-12. Platform changes the ingest size in
-Terraform. No swap file and no cut to the fetch job limit: fetch jobs keep 192 MB. Records 001, 007,
-015, 030, 031 and 034, docs/architecture.md and docs/specs/infra-terraform.md mention the 512 MB
-ingest box, and each needs a short amendment on the same branch. The project's local working
-notes also list the sizes; only the owner edits them.
+The owner chose the 1 GB ingest Droplet on 2026-11-12. The ingest size changes in Terraform. No
+swap file and no cut to the fetch job limit: fetch jobs keep 192 MB. Records 001, 007, 015, 030,
+031 and 034, docs/architecture.md and docs/specs/infra-terraform.md mention the 512 MB ingest box,
+and each needs a short amendment on the same branch.
 
 One loop, `python -m refinery_watch.ew poll`, as a Compose service with `restart: unless-stopped`
 and a 96 MB memory limit. It runs each poller in turn on its own interval, holds one database

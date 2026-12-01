@@ -45,5 +45,5 @@ are.
 `--identity`. It does not download from the bucket, so no single place holds both the backup token
 and the age private key. Besides a new `restore_` database, it can restore into the production
 database name with `--force-prod`, and only when that database exists and holds no tables, as it
-does on a rebuilt box. The backup stamp comes only from a `--stamp` argument, never from the env
-file.
+does on a rebuilt box. The backup stamp is the current UTC time, or the `--stamp` argument when one
+is given. It is never read from the env file.

@@ -169,51 +169,62 @@ needs no database and writes nothing to one.
    (`REFINERY_LOCATIONS_CSV_PATH`), as `footprints --circles` writes it. Every one is
    approximate. OSM outlines live only in the database, and the Overpass source is not cleared,
    so none is used. A plant with no point is listed as `no location`.
-3. Data. FIRMS area requests for each plant from 120 days before the start to 3 days after: the
-   scored window of 30 days before to 3 days after, plus the 90 days the first window day is
-   scored against. S-NPP and NOAA-20 standard products (`VIIRS_SNPP_SP`, `VIIRS_NOAA20_SP`)
-   where FIRMS has them, near-real-time after that, NOAA-21 only from 2 Nov 2026, as in record
-   038. Requests reuse `firms.area_path`, `firms.parse_area_csv` and `firms.assign`. Each covers
+3. Data. FIRMS area requests for each plant from 180 days before the start to 3 days after:
+   the event window of 30 days before to 3 days after, 60 days before that for the false alarm
+   count, and the 90 days the earliest of those is scored against. Nothing from the last 2 days
+   before the run is fetched or cached, as FIRMS may still be adding to them. S-NPP and NOAA-20
+   standard products (`VIIRS_SNPP_SP`, `VIIRS_NOAA20_SP`) where FIRMS has published them, and
+   near-real-time (NRT) where it has not, which is usually the last few months. NOAA-21 only from
+   2 Nov 2026, as in record 038. The results show for each event how many scored days used SP,
+   NRT or a mix. A reply with an FRP of 10,000,000 MW or more, which the database column could
+   not hold, is treated as invalid and not cached. Requests reuse `firms.area_path`, `firms.parse_area_csv` and `firms.assign`. Each covers
    at most 5 days, the limit in `firms.MAX_RANGE_DAYS`, on a fixed 5-day grid so that two events
    at one plant share requests.
 4. Score. The method above, unchanged: `x = ln(1 + FRP sum)`, median and MAD over the scored days
    90 to 1 days before, at least 60 of them, the 0.5 floor, both satellites of the day's pair
-   needed, SP over NRT. The SQL needs the database, so `flare.study` repeats it in Python. A test
-   runs the same days through `flare_day_write` and checks every figure matches.
+   needed, SP over NRT, FRP rounded to two places and coordinates to five as the database
+   stores them. The SQL needs the database, so `flare.study` repeats it in Python (record 059).
+   A parity test scores one synthetic scenario both ways and compares, for each day, the
+   detection count, FRP sum, products, x, baseline median, MAD, baseline day count, z and
+   `available_at`. The scenario has gaps, several detections a day, duplicate rows, FRP that
+   needs rounding, SP over NRT and the switch to NOAA-21. It does not cover footprint matching,
+   which both paths take from `firms.assign`, or detections that cross midnight.
 5. Flag. The seeded `signal` threshold: z of 3.5 or more with at least 1 detection. `--threshold
    alert` uses z of 6.0 with at least 2.
 
 ### Definitions
 
-- **Flagged:** a flagged day from 30 days before the start to 3 days after. The table also shows
-  whether a flagged day falls within 3 days either side, the window `research` uses for a hit.
-- **First flag time:** the earliest `available_at` among the flagged days. For backfilled days
-  that is the last detection that day plus 3 hours, as in `flare_day_write`.
+- **Flagged:** a flagged day from 30 days before the start to 3 days after.
+- **First flag time:** the earliest `available_at` among the flagged days in a window. For
+  backfilled days that is the last detection that day plus 3 hours, as in `flare_day_write`. The
+  table gives it twice: for day -30 to +3, and for day -3 to +3, the window `research` uses for a
+  hit.
 - **First news time:** the `published` date of the earliest golden article that lists the event,
   at 12:00 UTC. The golden set has no time of day and no `known_at`; 12:00 UTC is the time the
   golden runner gives each article. A lead is therefore good to about half a day either way.
-  Record 055 leaves out events known only to the day from its lead-time figures; this study
-  does not, and says so.
-- **Lead or lag:** first flag time minus first news time, in hours. Negative means the flag came
-  first.
-- **Quiet plant-day:** a scored day at a study plant with no golden start date (any event type) at
-  that plant within 7 days either side (`research.QUIET_DAYS`). Regulator items are not used, as
-  there is no database. A flag on a quiet plant-day is a false alarm. The results give both
+  A stricter study would leave out events whose first report is known only to the day; this
+  one keeps them, so its leads are rough.
+- **Lead or lag:** first flag time minus first news time, in hours, for each of the two
+  windows. Negative means the flag came first.
+- **Quiet plant-day:** a scored day at a study plant whose 90 baseline days were all fetched
+  with no gap, that lies outside every event window (day -30 to +3) at the plant, and that has no
+  golden start date (any event type) at the plant within 7 days either side
+  (`research.QUIET_DAYS`). Regulator items are not used, as there is no database. A flag on a quiet plant-day is a false alarm. The results give both
   counts. As in the main research, an outage nobody reported counts as a false alarm.
 
 ### Sample
 
 From `golden_v0.json` as it stands: 14 unplanned rows, 10 with a start date, 4 without. The 10
-events are at 7 plants. That is about 436 FIRMS requests. The run is far too small to give a rate;
+events are at 7 plants. That is about 605 FIRMS requests. The run is far too small to give a rate;
 it shows only whether the method behaves on known cases. Several golden articles appeared weeks
 or months after the start, so for those events the article is not the first report, and the lag
 says little about the signal.
 
 ### Results
 
-| Event | Plant | Unit | Start | Status | Scored days | Flagged | First flag day | First flag at (UTC) | z | First news (UTC) | Lead or lag (h) | Flagged within 3 days |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| run pending | | | | | | | | | | | | |
+| Event | Plant | Unit | Start | Status | Scored days | Days SP/NRT/mixed | Flagged, day -30 to +3 | First flag, day -30 to +3 (UTC) | z | Lead or lag (h), day -30 to +3 | First flag, day -3 to +3 (UTC) | Lead or lag (h), day -3 to +3 | First news (UTC) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| run pending | | | | | | | | | | | | | |
 
 Sample size, quiet plant-days and false alarms: run pending.
 
@@ -221,8 +232,9 @@ Sample size, quiet plant-days and false alarms: run pending.
 
 FIRMS allows 5,000 transactions per 10 minutes per key. The study keeps under 500 in any 10
 minutes and at least 1 s apart, the crawl delay in `data/sources.csv`. The shared fetcher also
-waits 5 s between requests, so the whole run takes about 40 minutes. Each request counts as one
-transaction, and the results file gives the count.
+waits 5 s between requests, so the whole run takes about 50 minutes. Each request counts as one
+transaction, and the results file gives the count. Retries the fetcher makes after a 429 or 5xx
+reply are not in that count.
 
 With `FIRMS_MAP_KEY`, `CONTACT_EMAIL` and `REFINERY_LOCATIONS_CSV_PATH` in `.env`, from the repo
 root:
@@ -233,7 +245,8 @@ uv run --locked --env-file .env python -m refinery_watch.flare study --golden ..
 
 To resume after a stop or a failure, run the same command again. Each FIRMS reply is saved as raw
 CSV under the state folder, named by product, box and date range, and a plant whose requests all
-succeeded is recorded in `progress.json`. A rerun skips both. Files are written to a temporary
+succeeded is recorded in `progress.json` with the score version. A rerun skips both, and
+scores saved plants again from the cache if the score version has changed. Files are written to a temporary
 name and then renamed, so a stop never leaves half a file.
 
 The results go to `docs/research/flare-event-study-results.md`, or the path given with `--out`.

@@ -6,6 +6,7 @@ commands and how to verify.
 ## Index
 
 - [Provision a fresh stack](#provision-a-fresh-stack): no Droplets, or a rebuild.
+- [Deploy](#deploy): ship a release image to the Droplets, or roll it back.
 - [SSH unreachable after first boot](#ssh-unreachable-after-first-boot): timeout or refusal.
 - [Start Postgres on the data Droplet](#start-postgres-on-the-data-droplet): new data Droplet.
 - [Postgres down after a reboot](#postgres-down-after-a-reboot): container exited.
@@ -141,6 +142,26 @@ doctl compute ssh-key list
 terraform import digitalocean_ssh_key.operator <numeric key id>
 ```
 
+### Move ingest to 1 GB
+
+Record 056 moves ingest from `s-1vcpu-512mb-10gb` to `s-1vcpu-1gb`. Do it outside 01:00 to 03:00
+UTC. The resize powers the box off, and its disk grows from 10 GB to 25 GB. A grown disk cannot
+shrink, so ingest can never go back to the 512 MB size. From the repo root:
+
+```
+read -rs DIGITALOCEAN_TOKEN && export DIGITALOCEAN_TOKEN
+terraform -chdir=infra/terraform init -lockfile=readonly
+terraform -chdir=infra/terraform plan -out=ingest-1gb.tfplan
+terraform -chdir=infra/terraform apply ingest-1gb.tfplan
+```
+
+`init` reads `infra/terraform/terraform.tfvars` and the local state in `infra/terraform/` (record
+006); nothing else needs a flag. The plan must show `0 to add, 1 to change, 0 to destroy`: one
+in-place update of `digitalocean_droplet.node["ingest"]` with `size` going to `s-1vcpu-1gb`. Stop
+if it shows anything else. After apply, copy `terraform.tfstate` off the laptop as above.
+
+Verify on ingest after it answers on SSH: `free -m` shows a total near 1000 MB, not near 450 MB.
+
 ### Weekly reboot
 
 Unattended upgrades install kernel fixes but never reboot. Once a week, on each Droplet:
@@ -157,6 +178,69 @@ sudo reboot
 ```
 
 Verify with `uptime` after login.
+
+## Deploy
+
+Symptom: a release is ready to run, or the running release is bad.
+
+Every box runs jobs from one image, named by digest in `/etc/refinery-watch/image` (record 034).
+Jobs are short-lived containers, so a deploy restarts nothing: the next job run uses the new image.
+Deploy outside 01:00 to 03:00 UTC, which holds the note.
+
+1. Tag a commit that is on main, from the laptop, and push the tag:
+
+   ```
+   git tag -s vX.Y.Z <commit>
+   git push origin vX.Y.Z
+   ```
+
+2. The `release` workflow runs the CI checks, then builds the image and pushes it to
+   `ghcr.io/OWNER/refinery-watch` as `vX.Y.Z` and as the commit SHA. Its job summary prints the
+   deploy command with the digest. Copy it from there. Never deploy by tag.
+
+   After the first release only: in the package settings on GitHub, set the package to public, so
+   the boxes pull without a token.
+
+3. On the laptop, check that CI built that digest from this repo:
+
+   ```
+   gh attestation verify oci://ghcr.io/OWNER/refinery-watch@sha256:<digest> --repo OWNER/refinery-watch
+   ```
+
+4. On ingest, then app, check out the tag and run the deploy script:
+
+   ```
+   ssh -p <ssh_port> deploy@<public ip>
+   cd /opt/refinery-watch
+   git fetch --depth 1 origin tag vX.Y.Z
+   git checkout --detach vX.Y.Z
+   sudo bash scripts/deploy.sh ghcr.io/OWNER/refinery-watch@sha256:<digest>
+   ```
+
+   The script pulls the image and stops, changing nothing, unless the image has that digest, is
+   linux/amd64, was built from the checked-out commit and starts with no network. It never
+   connects to another host. Data runs no job from the image yet, so it needs no deploy.
+
+Verify:
+
+```
+bash /opt/refinery-watch/scripts/deploy.sh --status
+tail -n 3 /etc/refinery-watch/deploy.log
+```
+
+`current` is the new ref and `previous` is the one before.
+
+Rollback: check out the previous release tag, then swap back to the previous image:
+
+```
+cd /opt/refinery-watch
+git fetch --depth 1 origin tag vX.Y.W
+git checkout --detach vX.Y.W
+sudo bash scripts/deploy.sh --rollback
+```
+
+If the script says the image is from another commit, check out the tag for that commit and run it
+again. `--rollback` run twice returns to the newer release.
 
 ## SSH unreachable after first boot
 
